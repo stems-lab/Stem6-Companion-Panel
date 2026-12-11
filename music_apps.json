@@ -1,0 +1,8 @@
+[
+  {"name": "网易云音乐", "exe": "cloudmusic.exe"},
+  {"name": "QQ音乐", "exe": "QQMusic.exe"},
+  {"name": "汽水音乐", "exe": "SodaMusic.exe"},
+  {"name": "酷狗音乐", "exe": "KuGou.exe"},
+  {"name": "酷我音乐", "exe": "kwmusic.exe"},
+  {"name": "咪咕音乐", "exe": "migu.exe"}
+]

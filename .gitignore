@@ -1,0 +1,28 @@
+# Build outputs & binaries
+build/
+dist/
+*.exe
+*.dll
+*.o
+*.obj
+*.pdb
+
+# Models & audio files (distribute via GitHub Releases)
+models/
+*.onnx
+*.ckpt
+*.pth
+*.pt
+*.wav
+*.mp3
+*.flac
+*.zip
+*.7z
+
+# Runtime state & editor files
+app_state.json
+.vscode/
+.idea/
+*.log
+Thumbs.db
+.DS_Store
