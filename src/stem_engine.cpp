@@ -1,5 +1,4 @@
 #define MINIAUDIO_IMPLEMENTATION
-#define MA_NO_DECODING
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION
 #define MA_NO_RESOURCE_MANAGER
@@ -13,12 +12,17 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <mferror.h>
 
 #include "../third_party/ort/onnxruntime_c_api.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 namespace engine {
@@ -64,6 +68,169 @@ bool is_cable_output_name(const std::string& name) {
 bool file_exists(const std::wstring& path) {
     DWORD attr = GetFileAttributesW(path.c_str());
     return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+int64_t now_steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool write_wav_16bit_stereo(const std::wstring& path, const float* interleaved, size_t frames, int sample_rate) {
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return false;
+
+    const uint16_t num_ch = 2;
+    const uint16_t bits = 16;
+    const uint32_t sr = static_cast<uint32_t>(sample_rate);
+    const uint32_t byte_rate = sr * num_ch * (bits / 8);
+    const uint16_t block_align = num_ch * (bits / 8);
+    const uint64_t data_bytes_64 = static_cast<uint64_t>(frames) * block_align;
+    const uint32_t data_bytes = static_cast<uint32_t>(std::min<uint64_t>(data_bytes_64, 0x7FFFFFF0ULL));
+    const uint32_t riff_size = 36u + data_bytes;
+    const uint16_t pcm_fmt = 1;
+    const uint32_t fmt_size = 16;
+
+    std::fwrite("RIFF", 1, 4, f);
+    std::fwrite(&riff_size, 4, 1, f);
+    std::fwrite("WAVE", 1, 4, f);
+    std::fwrite("fmt ", 1, 4, f);
+    std::fwrite(&fmt_size, 4, 1, f);
+    std::fwrite(&pcm_fmt, 2, 1, f);
+    std::fwrite(&num_ch, 2, 1, f);
+    std::fwrite(&sr, 4, 1, f);
+    std::fwrite(&byte_rate, 4, 1, f);
+    std::fwrite(&block_align, 2, 1, f);
+    std::fwrite(&bits, 2, 1, f);
+    std::fwrite("data", 1, 4, f);
+    std::fwrite(&data_bytes, 4, 1, f);
+
+    const size_t chunk_frames = 16384;
+    std::vector<int16_t> buf(chunk_frames * 2);
+    size_t pos = 0;
+    const size_t max_frames = data_bytes / block_align;
+    while (pos < max_frames) {
+        size_t n = std::min(chunk_frames, max_frames - pos);
+        const float* src = interleaved + pos * 2;
+        for (size_t i = 0; i < n * 2; ++i) {
+            float v = std::clamp(src[i], -1.0f, 1.0f);
+            int iv = static_cast<int>(std::lround(v * 32767.0f));
+            buf[i] = static_cast<int16_t>(std::clamp(iv, -32768, 32767));
+        }
+        std::fwrite(buf.data(), sizeof(int16_t), n * 2, f);
+        pos += n;
+    }
+    std::fclose(f);
+    return true;
+}
+
+// Decode M4A / AAC / MP4 / WMA / disguised-MP3 via built-in Windows Media Foundation (zero external DLLs)
+bool decode_audio_via_mf(const std::wstring& path,
+                         std::atomic<bool>& cancel_flag,
+                         std::vector<float>& out_44k_stereo,
+                         bool& was_cancelled) {
+    was_cancelled = false;
+    out_44k_stereo.clear();
+
+    HRESULT hr_co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    bool co_ok = SUCCEEDED(hr_co);
+    HRESULT hr_mf = MFStartup(MF_VERSION);
+    if (FAILED(hr_mf)) {
+        if (co_ok) CoUninitialize();
+        return false;
+    }
+
+    bool ok = false;
+    IMFSourceReader* reader = nullptr;
+    IMFMediaType* partial = nullptr;
+    IMFMediaType* actual = nullptr;
+
+    do {
+        if (FAILED(MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader))) break;
+        reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+        if (FAILED(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE))) break;
+
+        if (FAILED(MFCreateMediaType(&partial))) break;
+        partial->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        partial->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
+        if (FAILED(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, partial))) break;
+
+        if (FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &actual))) break;
+        UINT32 src_ch = 0, src_sr = 0;
+        if (FAILED(actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &src_ch)) || src_ch == 0) break;
+        if (FAILED(actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &src_sr)) || src_sr == 0) break;
+
+        std::vector<float> raw_stereo;
+        raw_stereo.reserve(static_cast<size_t>(src_sr) * 60 * 2);
+
+        for (;;) {
+            if (cancel_flag.load()) { was_cancelled = true; break; }
+            DWORD flags = 0;
+            IMFSample* sample = nullptr;
+            HRESULT hr = reader->ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, nullptr, &flags, nullptr, &sample);
+            if (FAILED(hr) || (flags & MF_SOURCE_READERF_ENDOFSTREAM)) {
+                if (sample) sample->Release();
+                break;
+            }
+            if (sample) {
+                IMFMediaBuffer* buf = nullptr;
+                if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && buf) {
+                    BYTE* data = nullptr;
+                    DWORD cb = 0;
+                    if (SUCCEEDED(buf->Lock(&data, nullptr, &cb)) && data && cb >= sizeof(float) * src_ch) {
+                        const float* fptr = reinterpret_cast<const float*>(data);
+                        const size_t n_fr = cb / (sizeof(float) * src_ch);
+                        size_t old_sz = raw_stereo.size();
+                        raw_stereo.resize(old_sz + n_fr * 2);
+                        float* dst = raw_stereo.data() + old_sz;
+                        if (src_ch == 1) {
+                            for (size_t i = 0; i < n_fr; ++i) { dst[i * 2] = fptr[i]; dst[i * 2 + 1] = fptr[i]; }
+                        } else if (src_ch == 2) {
+                            std::memcpy(dst, fptr, n_fr * 2 * sizeof(float));
+                        } else {
+                            for (size_t i = 0; i < n_fr; ++i) {
+                                dst[i * 2]     = fptr[i * src_ch];
+                                dst[i * 2 + 1] = fptr[i * src_ch + 1];
+                            }
+                        }
+                        buf->Unlock();
+                    }
+                    buf->Release();
+                }
+                sample->Release();
+            }
+        }
+
+        if (was_cancelled || raw_stereo.size() < 2048) break;
+
+        if (src_sr == static_cast<UINT32>(stft::SR)) {
+            out_44k_stereo = std::move(raw_stereo);
+            ok = true;
+        } else {
+            // High-quality stereo resampling to 44100 Hz via miniaudio resampler
+            ma_resampler_config rcfg = ma_resampler_config_init(ma_format_f32, 2, src_sr, stft::SR, ma_resample_algorithm_linear);
+            ma_resampler resampler{};
+            if (ma_resampler_init(&rcfg, nullptr, &resampler) == MA_SUCCESS) {
+                ma_uint64 in_frames = raw_stereo.size() / 2;
+                ma_uint64 est_out = 0;
+                ma_resampler_get_expected_output_frame_count(&resampler, in_frames, &est_out);
+                out_44k_stereo.resize(static_cast<size_t>(est_out + 1024) * 2);
+                ma_uint64 out_frames = est_out + 1024;
+                if (ma_resampler_process_pcm_frames(&resampler, raw_stereo.data(), &in_frames,
+                                                    out_44k_stereo.data(), &out_frames) == MA_SUCCESS) {
+                    out_44k_stereo.resize(static_cast<size_t>(out_frames) * 2);
+                    ok = !out_44k_stereo.empty();
+                }
+                ma_resampler_uninit(&resampler, nullptr);
+            }
+        }
+    } while (false);
+
+    if (actual) actual->Release();
+    if (partial) partial->Release();
+    if (reader) reader->Release();
+    MFShutdown();
+    if (co_ok) CoUninitialize();
+    return ok;
 }
 
 } // namespace
@@ -223,12 +390,12 @@ void StemEngine::apply_mode_geometry(Mode mode) {
     use_denoise_ = (mode == Mode::TwoStemHQ && backend_ == Backend::VocFt);
 
     if (mode == Mode::TwoStemFast) {
-        // Voc_FT single-pass: 100ms safe margin (> 87ms half-window) avoids edge artifacts!
+        // Voc_FT single-pass: 100ms safe margin + 150ms jitter cushion (~0.65s total latency)
         win_len_    = stft::VOCFT_WIN_LEN;
         hop_blk_    = 6;   // 300ms
         fade_blk_   = 1;   // 50ms
         margin_blk_ = 2;   // 100ms
-        jitter_blk_ = 2;   // 100ms -> ~0.58s latency
+        jitter_blk_ = 3;   // 150ms -> ~0.65s latency (rock-solid vs GPU spikes)
     } else if (mode == Mode::TwoStemHQ && backend_ == Backend::VocFt) {
         // Voc_FT HQ: UVR dual-pass denoise + 250ms sweet-spot margin + 150ms crossfade
         win_len_    = stft::VOCFT_WIN_LEN;
@@ -443,6 +610,57 @@ void StemEngine::reset_stream_state() {
     stats_.windows = 0;
     stats_.underrun = 0;
     stats_.dropped = 0;
+    stats_.default_is_cable = false;
+    input_level_.store(0.0f);
+    int64_t now_ms = now_steady_ms();
+    start_time_ms_.store(now_ms);
+    last_sound_ms_.store(now_ms);
+}
+
+float StemEngine::soft_limit(float x) {
+    constexpr float kKnee = 0.85f;
+    constexpr float kCeiling = 0.995f;
+    constexpr float kSpan = kCeiling - kKnee;
+    float ax = std::fabs(x);
+    if (ax <= kKnee) return x;
+    float excess = (ax - kKnee) / kSpan;
+    float y = kKnee + kSpan * std::tanh(excess);
+    return (x >= 0.0f) ? y : -y;
+}
+
+double StemEngine::get_silent_seconds() const {
+    if (!running_.load()) return 0.0;
+    int64_t now_ms = now_steady_ms();
+    int64_t ref_ms = std::max(last_sound_ms_.load(), start_time_ms_.load());
+    return std::max(0.0, static_cast<double>(now_ms - ref_ms) / 1000.0);
+}
+
+std::vector<std::wstring> StemEngine::list_playback_devices() const {
+    std::vector<std::wstring> out;
+    ma_context ctx{};
+    ma_backend backends[] = { ma_backend_wasapi, ma_backend_dsound, ma_backend_winmm };
+    if (ma_context_init(backends, 3, nullptr, &ctx) != MA_SUCCESS) return out;
+    ma_device_info* pPlay = nullptr;
+    ma_uint32 nPlay = 0;
+    if (ma_context_get_devices(&ctx, &pPlay, &nPlay, nullptr, nullptr) == MA_SUCCESS) {
+        for (ma_uint32 i = 0; i < nPlay; ++i) {
+            if (!is_virtual_cable_name(pPlay[i].name)) {
+                out.push_back(utf8_to_wide(pPlay[i].name));
+            }
+        }
+    }
+    ma_context_uninit(&ctx);
+    return out;
+}
+
+void StemEngine::set_preferred_output_device(const std::wstring& dev_name) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    preferred_output_dev_ = dev_name;
+}
+
+std::wstring StemEngine::preferred_output_device() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return preferred_output_dev_;
 }
 
 void StemEngine::set_2stem_gains(float gv, float ga) {
@@ -460,10 +678,14 @@ void StemEngine::set_6stem_gains(const std::array<float, 6>& gains) {
 
 EngineStats StemEngine::get_stats() const {
     std::lock_guard<std::mutex> lk(mtx_);
-    return stats_;
+    EngineStats s = stats_;
+    s.input_level = input_level_.load();
+    s.silent_sec = get_silent_seconds();
+    return s;
 }
 
 void StemEngine::worker_loop() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     while (running_.load()) {
         std::vector<float> job;
         {
@@ -699,7 +921,7 @@ void StemEngine::mix_block(const ProcessedBlock& blk, float* out_interleaved) {
         const float* v = blk.stems.data();
         const float* a = blk.stems.data() + n_floats;
         for (size_t i = 0; i < n_floats; ++i) {
-            out_interleaved[i] = std::clamp(gv * v[i] + ga * a[i], -1.0f, 1.0f);
+            out_interleaved[i] = soft_limit(gv * v[i] + ga * a[i]);
         }
         return;
     }
@@ -732,11 +954,25 @@ void StemEngine::mix_block(const ProcessedBlock& blk, float* out_interleaved) {
             float sum = s0[i] + s1[i] + s2[i] + s3[i] + s4[i] + s5[i];
             y += w_res * (orig[i] - sum);
         }
-        out_interleaved[i] = std::clamp(y, -1.0f, 1.0f);
+        out_interleaved[i] = soft_limit(y);
     }
 }
 
 void StemEngine::push_input_frames(const float* frames, uint32_t frame_count) {
+    // Lock-free input RMS metering & silence detection
+    if (frame_count > 0) {
+        double sum_sq = 0.0;
+        const size_t n = static_cast<size_t>(frame_count) * 2;
+        for (size_t i = 0; i < n; ++i) sum_sq += static_cast<double>(frames[i]) * frames[i];
+        float rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(n)));
+        // Visual perceptual meter curve: map -48dB..0dB -> 0..1
+        float lvl = (rms > 1e-4f) ? std::clamp((20.0f * std::log10(rms) + 48.0f) / 48.0f, 0.0f, 1.0f) : 0.0f;
+        float prev = input_level_.load();
+        float smoothed = (lvl > prev) ? (0.65f * lvl + 0.35f * prev) : (0.18f * lvl + 0.82f * prev);
+        input_level_.store(smoothed);
+        if (rms > 2e-4f) last_sound_ms_.store(now_steady_ms());
+    }
+
     const size_t block_floats = static_cast<size_t>(BLOCK) * 2;
     in_acc_.insert(in_acc_.end(), frames, frames + static_cast<size_t>(frame_count) * 2);
 
@@ -767,7 +1003,10 @@ void StemEngine::push_input_frames(const float* frames, uint32_t frame_count) {
             }
             {
                 std::lock_guard<std::mutex> lk(mtx_);
-                if (jobq_.size() >= 2) jobq_.pop_front();
+                if (jobq_.size() >= 3) {
+                    jobq_.pop_front();
+                    stats_.dropped++;
+                }
                 jobq_.push_back(ring_);
             }
             cv_.notify_one();
@@ -904,13 +1143,37 @@ bool StemEngine::start(Mode mode, std::string& err_out) {
         return low.find("nvidia broadcast") != std::string::npos ||
                low.find("steam streaming") != std::string::npos;
     };
-    const ma_device_id* play_id = nullptr;
-    std::string play_name;
+
+    // Detect if user accidentally set Windows system default playback device to CABLE Input
+    bool def_is_cable = false;
     for (ma_uint32 i = 0; i < nPlayback; ++i) {
-        if (pPlayback[i].isDefault && !is_virtual_cable_name(pPlayback[i].name)) {
-            play_id = &pPlayback[i].id; play_name = pPlayback[i].name; break;
+        if (pPlayback[i].isDefault && is_virtual_cable_name(pPlayback[i].name)) {
+            def_is_cable = true;
+            break;
         }
     }
+
+    std::wstring pref_dev = preferred_output_device();
+    const ma_device_id* play_id = nullptr;
+    std::string play_name;
+
+    // 1. Honor user's preferred real playback device if connected
+    if (!pref_dev.empty()) {
+        for (ma_uint32 i = 0; i < nPlayback; ++i) {
+            if (!is_virtual_cable_name(pPlayback[i].name) && utf8_to_wide(pPlayback[i].name) == pref_dev) {
+                play_id = &pPlayback[i].id; play_name = pPlayback[i].name; break;
+            }
+        }
+    }
+    // 2. Otherwise system default non-cable playback device
+    if (!play_id) {
+        for (ma_uint32 i = 0; i < nPlayback; ++i) {
+            if (pPlayback[i].isDefault && !is_virtual_cable_name(pPlayback[i].name)) {
+                play_id = &pPlayback[i].id; play_name = pPlayback[i].name; break;
+            }
+        }
+    }
+    // 3. Fallback: first real non-secondary-virtual device
     if (!play_id) {
         for (ma_uint32 i = 0; i < nPlayback; ++i) {
             if (!is_virtual_cable_name(pPlayback[i].name) && !is_secondary_virtual(pPlayback[i].name)) {
@@ -930,7 +1193,11 @@ bool StemEngine::start(Mode mode, std::string& err_out) {
         err_out = "未找到可用的真实耳机或扬声器，请确认耳机/音箱已连接。";
         return false;
     }
-    stats_.output_device_name = utf8_to_wide(play_name);
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        stats_.output_device_name = utf8_to_wide(play_name);
+        stats_.default_is_cable = def_is_cable;
+    }
 
     running_.store(true);
     worker_ = std::thread(&StemEngine::worker_loop, this);
@@ -985,6 +1252,319 @@ bool StemEngine::start(Mode mode, std::string& err_out) {
 void StemEngine::stop() {
     if (audio_) audio_->stop_all();
     stop_worker_only();
+    input_level_.store(0.0f);
+}
+
+bool StemEngine::infer_full_window_offline(const float* win_interleaved,
+                                           std::vector<float>& stems_out,
+                                           std::string& err_out) {
+    const int L = win_len_;
+    if (backend_ == Backend::VocFt) {
+        stft_.vocft_stft(win_interleaved, buf_mag_.data());
+        int64_t shape[4] = {1, 4, stft::VOCFT_DIM_F, stft::VOCFT_DIM_T};
+        const char* in_names[] = {"input"};
+        const char* out_names[] = {"output"};
+        OrtValue* in_t = nullptr;
+        ort_->api->CreateTensorWithDataAsOrtValue(ort_->mem_info, buf_mag_.data(),
+            buf_mag_.size() * sizeof(float), shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_t);
+        OrtValue* out_t = nullptr;
+        bool ok = ort_->check_status(ort_->api->Run(ort_->session, nullptr, in_names, &in_t, 1, out_names, 1, &out_t), err_out);
+        ort_->api->ReleaseValue(in_t);
+        if (!ok) return false;
+
+        std::vector<float> vox_full(static_cast<size_t>(L) * 2);
+        float* out_ptr = nullptr;
+        ort_->api->GetTensorMutableData(out_t, reinterpret_cast<void**>(&out_ptr));
+        if (use_denoise_) {
+            std::memcpy(buf_spec_acc_.data(), out_ptr, buf_spec_acc_.size() * sizeof(float));
+            ort_->api->ReleaseValue(out_t);
+            for (size_t i = 0; i < buf_mag_.size(); ++i) buf_mag_neg_[i] = -buf_mag_[i];
+            OrtValue* in_n = nullptr;
+            ort_->api->CreateTensorWithDataAsOrtValue(ort_->mem_info, buf_mag_neg_.data(),
+                buf_mag_neg_.size() * sizeof(float), shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_n);
+            OrtValue* out_n = nullptr;
+            ok = ort_->check_status(ort_->api->Run(ort_->session, nullptr, in_names, &in_n, 1, out_names, 1, &out_n), err_out);
+            ort_->api->ReleaseValue(in_n);
+            if (!ok) return false;
+            float* neg_ptr = nullptr;
+            ort_->api->GetTensorMutableData(out_n, reinterpret_cast<void**>(&neg_ptr));
+            for (size_t i = 0; i < buf_spec_acc_.size(); ++i) buf_spec_acc_[i] = 0.5f * (buf_spec_acc_[i] - neg_ptr[i]);
+            ort_->api->ReleaseValue(out_n);
+            stft_.vocft_istft_slice(buf_spec_acc_.data(), 0, L, vox_full.data());
+        } else {
+            stft_.vocft_istft_slice(out_ptr, 0, L, vox_full.data());
+            ort_->api->ReleaseValue(out_t);
+        }
+        stems_out.resize(static_cast<size_t>(L) * 2);
+        for (size_t i = 0; i < stems_out.size(); ++i) {
+            stems_out[i] = vox_full[i] * stft::VOCFT_COMPENSATE;
+        }
+        return true;
+    }
+
+    if (backend_ == Backend::Roformer) {
+        stft_.roformer_stft(win_interleaved, buf_mag_.data());
+        int64_t shape[4] = {1, stft::ROF_N_BINS * 2, stft::ROF_T_FRAMES, 2};
+        const char* in_names[] = {"stft_in"};
+        const char* out_names[] = {"stft_out"};
+        OrtValue* in_t = nullptr;
+        ort_->api->CreateTensorWithDataAsOrtValue(ort_->mem_info, buf_mag_.data(),
+            buf_mag_.size() * sizeof(float), shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_t);
+        OrtValue* out_t = nullptr;
+        bool ok = ort_->check_status(ort_->api->Run(ort_->session, nullptr, in_names, &in_t, 1, out_names, 1, &out_t), err_out);
+        ort_->api->ReleaseValue(in_t);
+        if (!ok) return false;
+
+        float* out_ptr = nullptr;
+        ort_->api->GetTensorMutableData(out_t, reinterpret_cast<void**>(&out_ptr));
+        stems_out.resize(static_cast<size_t>(L) * 2);
+        stft_.roformer_istft_slice(out_ptr, 0, L, stems_out.data());
+        ort_->api->ReleaseValue(out_t);
+        return true;
+    }
+
+    // HTDemucs-6s: 6 stems planar -> interleaved per stem [6 * L * 2]
+    float* l_ptr = buf_mix_planar_.data();
+    float* r_ptr = buf_mix_planar_.data() + L;
+    for (int i = 0; i < L; ++i) {
+        l_ptr[i] = win_interleaved[i * 2];
+        r_ptr[i] = win_interleaved[i * 2 + 1];
+    }
+    stft_.demucs_stft(win_interleaved, buf_mag_.data());
+    int64_t sh_mix[3] = {1, 2, L};
+    int64_t sh_mag[4] = {1, 4, stft::DEMUCS_FREQ_BINS, stft::DEMUCS_FRAMES};
+    OrtValue *in_mix = nullptr, *in_mag = nullptr;
+    ort_->api->CreateTensorWithDataAsOrtValue(ort_->mem_info, buf_mix_planar_.data(),
+        buf_mix_planar_.size() * sizeof(float), sh_mix, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_mix);
+    ort_->api->CreateTensorWithDataAsOrtValue(ort_->mem_info, buf_mag_.data(),
+        buf_mag_.size() * sizeof(float), sh_mag, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_mag);
+    const char* in_names[] = {"mix", "mag"};
+    const char* out_names[] = {"out_spec", "out_time"};
+    OrtValue* ins[2] = {in_mix, in_mag};
+    OrtValue* outs[2] = {nullptr, nullptr};
+    bool ok = ort_->check_status(ort_->api->Run(ort_->session, nullptr, in_names, ins, 2, out_names, 2, outs), err_out);
+    ort_->api->ReleaseValue(in_mix);
+    ort_->api->ReleaseValue(in_mag);
+    if (!ok) return false;
+
+    float *spec_ptr = nullptr, *time_ptr = nullptr;
+    ort_->api->GetTensorMutableData(outs[0], reinterpret_cast<void**>(&spec_ptr));
+    ort_->api->GetTensorMutableData(outs[1], reinterpret_cast<void**>(&time_ptr));
+
+    std::vector<float> spec_full(static_cast<size_t>(6) * 2 * L);
+    stft_.demucs_istft_slice(spec_ptr, 0, L, spec_full.data());
+
+    stems_out.resize(static_cast<size_t>(6) * L * 2);
+    for (int s = 0; s < 6; ++s) {
+        const float* sp_l = spec_full.data() + (static_cast<size_t>(s) * 2) * L;
+        const float* sp_r = spec_full.data() + (static_cast<size_t>(s) * 2 + 1) * L;
+        const float* tm_l = time_ptr + (static_cast<size_t>(s) * 2) * L;
+        const float* tm_r = time_ptr + (static_cast<size_t>(s) * 2 + 1) * L;
+        float* dst = stems_out.data() + static_cast<size_t>(s) * L * 2;
+        for (int i = 0; i < L; ++i) {
+            dst[i * 2]     = sp_l[i] + tm_l[i];
+            dst[i * 2 + 1] = sp_r[i] + tm_r[i];
+        }
+    }
+    ort_->api->ReleaseValue(outs[0]);
+    ort_->api->ReleaseValue(outs[1]);
+    return true;
+}
+
+bool StemEngine::separate_audio_file(const std::wstring& input_path,
+                                     Mode mode,
+                                     std::atomic<bool>& cancel_flag,
+                                     ProgressCallback progress_cb,
+                                     OfflineResult& out_res,
+                                     std::string& err_out) {
+    out_res = OfflineResult{};
+    auto t0 = std::chrono::steady_clock::now();
+
+    // Stop live streaming before reusing ONNX session
+    stop();
+
+    if (progress_cb) progress_cb(0.02f, L"解码音频中…");
+    std::vector<float> mix;
+    ma_decoder_config dec_cfg = ma_decoder_config_init(ma_format_f32, 2, stft::SR);
+    ma_decoder dec{};
+    if (ma_decoder_init_file_w(input_path.c_str(), &dec_cfg, &dec) == MA_SUCCESS) {
+        std::vector<float> tmp(65536 * 2);
+        for (;;) {
+            ma_uint64 got = 0;
+            ma_result mr = ma_decoder_read_pcm_frames(&dec, tmp.data(), 65536, &got);
+            if (got > 0) {
+                mix.insert(mix.end(), tmp.data(), tmp.data() + got * 2);
+            }
+            if (got == 0 || (mr != MA_SUCCESS && mr != MA_AT_END)) break;
+            if (cancel_flag.load()) {
+                ma_decoder_uninit(&dec);
+                out_res.cancelled = true;
+                return false;
+            }
+        }
+        ma_decoder_uninit(&dec);
+    } else {
+        // Fallback to Windows Media Foundation (supports M4A / AAC / MP4 video / WMA / disguised MP3)
+        bool mf_cancelled = false;
+        if (!decode_audio_via_mf(input_path, cancel_flag, mix, mf_cancelled)) {
+            if (mf_cancelled) { out_res.cancelled = true; return false; }
+            err_out = "无法解码该媒体文件（支持 MP3 / WAV / FLAC / M4A / AAC / MP4 / WMA）";
+            return false;
+        }
+    }
+
+    const size_t n_frames = mix.size() / 2;
+    if (n_frames < 4410) {
+        err_out = "音频过短（不足 0.1 秒）或内容为空";
+        return false;
+    }
+    out_res.duration_sec = static_cast<double>(n_frames) / stft::SR;
+
+    if (progress_cb) progress_cb(0.05f, L"加载模型中…");
+    if (!load_model(mode, err_out)) return false;
+
+    const int L = win_len_;
+    const int step = L / 2; // 50% overlap Hann-windowed OLA
+    const int n_out_stems = (backend_ == Backend::Demucs6) ? 6 : 1; // 1 = vocals (inst = mix - vocals)
+
+    // Reflect-pad both sides by step so start & end sit inside high-weight center of windows
+    const size_t pad_total = n_frames + static_cast<size_t>(step) * 2 + static_cast<size_t>(L);
+    std::vector<float> padded(pad_total * 2, 0.0f);
+    for (int i = 0; i < step; ++i) {
+        size_t src_idx = std::min<size_t>(n_frames - 1, static_cast<size_t>(step - i) % std::max<size_t>(1, n_frames));
+        padded[static_cast<size_t>(i) * 2]     = mix[src_idx * 2];
+        padded[static_cast<size_t>(i) * 2 + 1] = mix[src_idx * 2 + 1];
+    }
+    std::memcpy(padded.data() + static_cast<size_t>(step) * 2, mix.data(), n_frames * 2 * sizeof(float));
+    for (size_t i = 0; i < static_cast<size_t>(step) + static_cast<size_t>(L); ++i) {
+        size_t rev = (i < n_frames) ? (n_frames - 1 - i) : 0;
+        size_t dst_i = static_cast<size_t>(step) + n_frames + i;
+        padded[dst_i * 2]     = mix[rev * 2];
+        padded[dst_i * 2 + 1] = mix[rev * 2 + 1];
+    }
+
+    // Raised cosine (Hann) blending window across L
+    std::vector<double> blend(L);
+    constexpr double kPi = 3.14159265358979323846;
+    for (int i = 0; i < L; ++i) {
+        blend[i] = 0.5 - 0.5 * std::cos(2.0 * kPi * (i + 1) / (L + 1));
+    }
+
+    std::vector<double> acc(static_cast<size_t>(n_out_stems) * pad_total * 2, 0.0);
+    std::vector<double> wsum(pad_total, 0.0);
+    std::vector<float> chunk_stems;
+
+    std::vector<size_t> starts;
+    for (size_t st = 0; st < n_frames + static_cast<size_t>(step); st += static_cast<size_t>(step)) {
+        starts.push_back(st);
+    }
+
+    for (size_t idx = 0; idx < starts.size(); ++idx) {
+        if (cancel_flag.load()) {
+            out_res.cancelled = true;
+            return false;
+        }
+        const size_t st = starts[idx];
+        if (!infer_full_window_offline(padded.data() + st * 2, chunk_stems, err_out)) return false;
+
+        for (int s = 0; s < n_out_stems; ++s) {
+            const float* src = chunk_stems.data() + static_cast<size_t>(s) * L * 2;
+            double* dst = acc.data() + (static_cast<size_t>(s) * pad_total + st) * 2;
+            for (int i = 0; i < L; ++i) {
+                double w = blend[i];
+                dst[i * 2]     += static_cast<double>(src[i * 2]) * w;
+                dst[i * 2 + 1] += static_cast<double>(src[i * 2 + 1]) * w;
+            }
+        }
+        for (int i = 0; i < L; ++i) wsum[st + i] += blend[i];
+
+        if (progress_cb) {
+            float p = 0.06f + 0.88f * static_cast<float>(idx + 1) / static_cast<float>(starts.size());
+            wchar_t msg[64];
+            swprintf(msg, 64, L"精分 %d%%", static_cast<int>(std::round(p * 100.0f)));
+            progress_cb(p, msg);
+        }
+    }
+
+    if (progress_cb) progress_cb(0.96f, L"写出 WAV…");
+
+    // Determine parent directory and base stem name
+    size_t slash = input_path.find_last_of(L"\\/");
+    std::wstring parent = (slash != std::wstring::npos) ? input_path.substr(0, slash) : L".";
+    std::wstring fname  = (slash != std::wstring::npos) ? input_path.substr(slash + 1) : input_path;
+    size_t dot = fname.find_last_of(L'.');
+    std::wstring stem_name = (dot != std::wstring::npos) ? fname.substr(0, dot) : fname;
+
+    if (backend_ != Backend::Demucs6) {
+        out_res.out_dir = parent;
+        std::vector<float> vox(n_frames * 2), inst(n_frames * 2);
+        double v_sq = 0.0, a_sq = 0.0;
+        for (size_t i = 0; i < n_frames; ++i) {
+            double inv_w = 1.0 / std::max(wsum[step + i], 1e-8);
+            float vl = soft_limit(static_cast<float>(acc[(step + i) * 2] * inv_w));
+            float vr = soft_limit(static_cast<float>(acc[(step + i) * 2 + 1] * inv_w));
+            float al = soft_limit(mix[i * 2] - vl);
+            float ar = soft_limit(mix[i * 2 + 1] - vr);
+            vox[i * 2] = vl; vox[i * 2 + 1] = vr;
+            inst[i * 2] = al; inst[i * 2 + 1] = ar;
+            v_sq += (double)vl * vl + (double)vr * vr;
+            a_sq += (double)al * al + (double)ar * ar;
+        }
+        out_res.vocals_rms = std::sqrt(v_sq / static_cast<double>(n_frames * 2));
+        out_res.inst_rms   = std::sqrt(a_sq / static_cast<double>(n_frames * 2));
+
+        std::wstring f_vox  = parent + L"\\" + stem_name + L"_纯人声.wav";
+        std::wstring f_inst = parent + L"\\" + stem_name + L"_纯伴奏.wav";
+        if (!write_wav_16bit_stereo(f_vox, vox.data(), n_frames, stft::SR) ||
+            !write_wav_16bit_stereo(f_inst, inst.data(), n_frames, stft::SR)) {
+            err_out = "无法写入导出 WAV 文件，请检查目标目录写入权限";
+            return false;
+        }
+        out_res.created_files = { f_vox, f_inst };
+    } else {
+        std::wstring sub = parent + L"\\" + stem_name + L"_6轨分轨";
+        CreateDirectoryW(sub.c_str(), nullptr);
+        out_res.out_dir = sub;
+
+        struct StemOut { int idx; const wchar_t* name; };
+        static const StemOut kOut[6] = {
+            { STEM_VOCALS, L"01_人声_vocals.wav" },
+            { STEM_PIANO,  L"02_钢琴_piano.wav"  },
+            { STEM_GUITAR, L"03_吉他_guitar.wav" },
+            { STEM_DRUMS,  L"04_鼓组_drums.wav"  },
+            { STEM_BASS,   L"05_贝斯_bass.wav"   },
+            { STEM_OTHER,  L"06_其他_other.wav"  },
+        };
+        std::vector<float> buf_s(n_frames * 2);
+        for (auto& so : kOut) {
+            const double* src = acc.data() + static_cast<size_t>(so.idx) * pad_total * 2;
+            double sq = 0.0;
+            for (size_t i = 0; i < n_frames; ++i) {
+                double inv_w = 1.0 / std::max(wsum[step + i], 1e-8);
+                float l = soft_limit(static_cast<float>(src[(step + i) * 2] * inv_w));
+                float r = soft_limit(static_cast<float>(src[(step + i) * 2 + 1] * inv_w));
+                buf_s[i * 2] = l;
+                buf_s[i * 2 + 1] = r;
+                sq += (double)l * l + (double)r * r;
+            }
+            if (so.idx == STEM_VOCALS) {
+                out_res.vocals_rms = std::sqrt(sq / static_cast<double>(n_frames * 2));
+            } else {
+                out_res.inst_rms += std::sqrt(sq / static_cast<double>(n_frames * 2)) / 5.0;
+            }
+            std::wstring fp = sub + L"\\" + so.name;
+            if (!write_wav_16bit_stereo(fp, buf_s.data(), n_frames, stft::SR)) {
+                err_out = "无法写入 6 轨 WAV 文件，请检查目标目录权限";
+                return false;
+            }
+            out_res.created_files.push_back(fp);
+        }
+    }
+
+    auto t1 = std::chrono::steady_clock::now();
+    out_res.elapsed_sec = std::chrono::duration<double>(t1 - t0).count();
+    if (progress_cb) progress_cb(1.0f, L"导出完成");
+    return true;
 }
 
 } // namespace engine

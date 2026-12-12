@@ -1,17 +1,19 @@
-// Native Win32 + GDI+ Floating Dock Panel (Zero Python, Zero Qt)
+// Native Win32 + GDI+ Floating Dock Panel v1.1.0 (Zero Python, Zero Qt)
 // Features:
 // - Global single-instance Named Mutex (activates existing panel if launched twice)
-// - Dual-mode on-demand switching: 2-stem fast (MDX FP16) <-> 6-stem mixer (HTDemucs-6s)
-// - Per-pixel alpha rounded translucent card rendered with GDI+
-// - Collapsible 6-stem faders + Mute(M)/Solo(S) + 5 presets
-// - Auto-docking to NetEase / QQ / SodaMusic (汽水音乐) / KuGou / KuWo / Migu + custom exe
-// - No "Device" button (auto-detects CABLE Output & default real headphones/speakers via WASAPI)
+// - Multi-mode hot-switching: 2-stem Fast / 2-stem HQ (or MelBand Roformer) / 6-stem Mixer
+// - Live input level meter + smart diagnostics (no-signal & wrong default playback warnings)
+// - Built-in offline file separation (drag-and-drop or browse MP3 / WAV / FLAC -> WAV)
+// - System tray residency + global hotkeys (Ctrl+Alt+S / 1 / 2 / 3)
+// - Optional manual playback headphone/speaker selection via '...' / right-click menu
+// - Per-pixel alpha frosted translucent card rendered with GDI+
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <commdlg.h>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <tlhelp32.h>
@@ -39,16 +41,29 @@ namespace {
 
 constexpr wchar_t kMutexName[] = L"Global\\CompanionPanel_Stem6_Native_SingleInstance_v1";
 constexpr wchar_t kWndClass[]  = L"CompanionPanel_Stem6_NativeWndClass";
-constexpr UINT WM_APP_WAKEUP    = WM_APP + 1;
-constexpr UINT WM_APP_BOOT_OK   = WM_APP + 2;
-constexpr UINT WM_APP_BOOT_FAIL = WM_APP + 3;
-constexpr UINT TIMER_FOLLOW     = 1;
+
+constexpr UINT WM_APP_WAKEUP        = WM_APP + 1;
+constexpr UINT WM_APP_BOOT_OK       = WM_APP + 2;
+constexpr UINT WM_APP_BOOT_FAIL     = WM_APP + 3;
+constexpr UINT WM_APP_TRAY          = WM_APP + 4;
+constexpr UINT WM_APP_OFFLINE_PROG  = WM_APP + 5;
+constexpr UINT WM_APP_OFFLINE_DONE  = WM_APP + 6;
+
+constexpr UINT TIMER_FOLLOW = 1;
+constexpr UINT TIMER_METER  = 2;
+
+constexpr UINT TRAY_ICON_ID = 1;
+
+constexpr int HK_TOGGLE = 101;
+constexpr int HK_VOCAL  = 102;
+constexpr int HK_ORIG   = 103;
+constexpr int HK_INST   = 104;
 
 // Logical card dimensions (scaled by system DPI)
 constexpr int LOG_W          = 384;
-constexpr int LOG_H_COMPACT  = 140;
-constexpr int LOG_H_EXPANDED = 408;
-constexpr int SHADOW_PAD     = 8; // outer margin for soft drop shadow
+constexpr int LOG_H_COMPACT  = 156;
+constexpr int LOG_H_EXPANDED = 424;
+constexpr int SHADOW_PAD     = 8;
 
 struct MusicApp {
     std::wstring name;
@@ -83,10 +98,12 @@ enum HitId {
     HIT_MODE_BTN = 1,
     HIT_APP_BTN = 2,
     HIT_EXPAND_BTN = 3,
-    HIT_CLOSE_BTN = 4,
-    HIT_PRIMARY_BTN = 5,
-    HIT_MAIN_SLIDER = 6,
-    HIT_PRESET_BASE = 10,  // 10..14
+    HIT_MORE_BTN = 4,
+    HIT_CLOSE_BTN = 5,
+    HIT_PRIMARY_BTN = 6,
+    HIT_MAIN_SLIDER = 7,
+    HIT_DIAG_BAR = 8,
+    HIT_PRESET_BASE = 10,      // 10..14
     HIT_STEM_SLIDER_BASE = 20, // 20..25
     HIT_STEM_MUTE_BASE   = 30, // 30..35
     HIT_STEM_SOLO_BASE   = 40, // 40..45
@@ -97,6 +114,18 @@ enum MenuCmd {
     CMD_APP_REATTACH = 1001,
     CMD_APP_CUSTOM = 1002,
     CMD_APP_ITEM_BASE = 2000,
+
+    CMD_MORE_OFFLINE = 3001,
+    CMD_MORE_HOTKEYS = 3002,
+    CMD_MORE_TRAY    = 3003,
+    CMD_MORE_EXIT    = 3004,
+    CMD_MORE_SHOW    = 3005,
+    CMD_MORE_TOGGLE  = 3006,
+    CMD_MORE_VOCAL   = 3007,
+    CMD_MORE_ORIG    = 3008,
+    CMD_MORE_INST    = 3009,
+    CMD_DEV_AUTO     = 3100,
+    CMD_DEV_ITEM_BASE = 3200,
 };
 
 std::string wide_to_utf8(const std::wstring& w) {
@@ -122,6 +151,15 @@ std::wstring to_lower_w(std::wstring s) {
         if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
     }
     return s;
+}
+
+bool is_supported_audio_ext(const std::wstring& path) {
+    size_t dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring ext = to_lower_w(path.substr(dot));
+    return ext == L".mp3" || ext == L".wav" || ext == L".flac" ||
+           ext == L".m4a" || ext == L".aac" || ext == L".mp4" ||
+           ext == L".wma" || ext == L".mov";
 }
 
 std::wstring get_exe_dir() {
@@ -222,7 +260,6 @@ bool show_custom_app_dialog(HWND owner, std::wstring& out_exe) {
     EnableWindow(owner, TRUE);
     SetForegroundWindow(owner);
     if (st.accepted) {
-        // Trim whitespace
         std::wstring s = st.result;
         while (!s.empty() && (s.front() == L' ' || s.front() == L'\t')) s.erase(s.begin());
         while (!s.empty() && (s.back() == L' ' || s.back() == L'\t')) s.pop_back();
@@ -237,7 +274,12 @@ bool show_custom_app_dialog(HWND owner, std::wstring& out_exe) {
 // ---------------- GDI+ Rounded Rect Helper ----------------
 
 void add_rounded_rect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r) {
-    float d = r * 2.0f;
+    float rr = std::min(r, std::min(w, h) * 0.5f);
+    float d = rr * 2.0f;
+    if (d < 0.5f) {
+        path.AddRectangle(Gdiplus::RectF(x, y, w, h));
+        return;
+    }
     path.AddArc(x, y, d, d, 180.0f, 90.0f);
     path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
     path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
@@ -257,15 +299,30 @@ void draw_rounded_rect(Gdiplus::Graphics& g, const Gdiplus::Pen& pen, float x, f
     g.DrawPath(&pen, &path);
 }
 
-// ---------------- Main Panel Controller ----------------
+// ---------------- Async Result Payloads ----------------
 
 struct BootResult {
     engine::Mode mode = engine::Mode::TwoStemFast;
     double latency = 0.0;
+    bool default_is_cable = false;
     std::wstring out_dev;
     std::wstring err_title;
     std::wstring err_msg;
 };
+
+struct OfflineProgMsg {
+    float progress = 0.0f;
+    std::wstring stage;
+};
+
+struct OfflineDoneMsg {
+    bool ok = false;
+    bool cancelled = false;
+    engine::OfflineResult res;
+    std::wstring err_msg;
+};
+
+// ---------------- Main Panel Controller ----------------
 
 class PanelApp {
 public:
@@ -279,10 +336,15 @@ public:
     }
 
     ~PanelApp() {
+        offline_cancel_.store(true);
+        if (offline_thread_.joinable()) offline_thread_.join();
+        unregister_hotkeys();
+        remove_tray_icon();
         engine_.stop();
     }
 
     bool create_window(HINSTANCE hInst) {
+        hinst_ = hInst;
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = WndProcStatic;
@@ -293,7 +355,6 @@ public:
         wc.lpszClassName = kWndClass;
         if (!RegisterClassExW(&wc)) return false;
 
-        // Initial DPI
         UINT dpi = GetDpiForSystem();
         dpi_scale_ = static_cast<float>(dpi) / 96.0f;
 
@@ -313,6 +374,11 @@ public:
             nullptr, nullptr, hInst, this);
         if (!hwnd_) return false;
 
+        // Enable drag-and-drop of MP3 / WAV / FLAC directly onto the floating card
+        DragAcceptFiles(hwnd_, TRUE);
+        add_tray_icon();
+        if (hotkeys_enabled_) register_hotkeys();
+
         render();
         SetTimer(hwnd_, TIMER_FOLLOW, 500, nullptr);
         follow_host(true);
@@ -327,6 +393,64 @@ private:
     }
     int px_w() const { return static_cast<int>(std::round((LOG_W + SHADOW_PAD * 2) * dpi_scale_)); }
     int px_h() const { return static_cast<int>(std::round((log_h() + SHADOW_PAD * 2) * dpi_scale_)); }
+
+    // ---------------- Tray Icon & Global Hotkeys ----------------
+
+    void add_tray_icon() {
+        if (tray_added_ || !hwnd_) return;
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd_;
+        nid.uID = TRAY_ICON_ID;
+        nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+        nid.uCallbackMessage = WM_APP_TRAY;
+        nid.hIcon = LoadIconW(hinst_, MAKEINTRESOURCEW(1));
+        wcsncpy(nid.szTip, L"伴唱分轨（左键唤醒 / 右键菜单）", ARRAYSIZE(nid.szTip) - 1);
+        if (Shell_NotifyIconW(NIM_ADD, &nid)) tray_added_ = true;
+    }
+
+    void remove_tray_icon() {
+        if (!tray_added_ || !hwnd_) return;
+        NOTIFYICONDATAW nid{};
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = hwnd_;
+        nid.uID = TRAY_ICON_ID;
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        tray_added_ = false;
+    }
+
+    void show_from_tray() {
+        tray_hidden_ = false;
+        was_hidden_ = false;
+        ShowWindow(hwnd_, SW_SHOW);
+        SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(hwnd_);
+        render();
+    }
+
+    void hide_to_tray() {
+        tray_hidden_ = true;
+        ShowWindow(hwnd_, SW_HIDE);
+    }
+
+    void register_hotkeys() {
+        if (!hwnd_ || hotkeys_registered_) return;
+        RegisterHotKey(hwnd_, HK_TOGGLE, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'S');
+        RegisterHotKey(hwnd_, HK_VOCAL,  MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '1');
+        RegisterHotKey(hwnd_, HK_ORIG,   MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '2');
+        RegisterHotKey(hwnd_, HK_INST,   MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '3');
+        hotkeys_registered_ = true;
+    }
+
+    void unregister_hotkeys() {
+        if (!hwnd_ || !hotkeys_registered_) return;
+        UnregisterHotKey(hwnd_, HK_TOGGLE);
+        UnregisterHotKey(hwnd_, HK_VOCAL);
+        UnregisterHotKey(hwnd_, HK_ORIG);
+        UnregisterHotKey(hwnd_, HK_INST);
+        hotkeys_registered_ = false;
+    }
 
     // ---------------- Config JSON ----------------
 
@@ -400,6 +524,10 @@ private:
                 if (j.contains("selected_app") && j["selected_app"].is_string()) {
                     active_app_exe_ = utf8_to_wide(j["selected_app"].get<std::string>());
                 }
+                if (j.contains("preferred_output") && j["preferred_output"].is_string()) {
+                    engine_.set_preferred_output_device(utf8_to_wide(j["preferred_output"].get<std::string>()));
+                }
+                hotkeys_enabled_ = j.value("hotkeys_enabled", true);
             } catch (...) {}
         }
         std::fclose(f);
@@ -413,6 +541,10 @@ private:
         j["expanded"] = expanded_;
         if (active_app_exe_.empty()) j["selected_app"] = nullptr;
         else j["selected_app"] = wide_to_utf8(active_app_exe_);
+        std::wstring pref_dev = engine_.preferred_output_device();
+        if (pref_dev.empty()) j["preferred_output"] = nullptr;
+        else j["preferred_output"] = wide_to_utf8(pref_dev);
+        j["hotkeys_enabled"] = hotkeys_enabled_;
         std::string s = j.dump(2);
         FILE* f = _wfopen(state_json_path().c_str(), L"wb");
         if (f) { std::fwrite(s.data(), 1, s.size(), f); std::fclose(f); }
@@ -505,7 +637,7 @@ private:
     }
 
     void follow_host(bool initial = false) {
-        if (dragging_window_ || dragging_slider_ != HIT_NONE) return;
+        if (tray_hidden_ || dragging_window_ || dragging_slider_ != HIT_NONE) return;
         HWND hw = find_music_window();
         if (!hw) return;
 
@@ -595,7 +727,7 @@ private:
             stem_vals_[ui] = (kUiStems[ui].engine_idx == engine::STEM_VOCALS) ? gv : ga;
         }
         push_gains();
-        if (!booting_) {
+        if (!booting_ && !offline_running_) {
             if (main_mix_ <= -85) status_text_ = L"纯人声";
             else if (main_mix_ >= 85) status_text_ = L"纯伴奏";
             else if (main_mix_ < -10) status_text_ = L"人声增强";
@@ -607,13 +739,13 @@ private:
     void apply_preset(int idx) {
         // Order: 0=vocals, 1=piano, 2=guitar, 3=drums, 4=bass, 5=other
         static const int kPresets[5][6] = {
-            {100, 100, 100, 100, 100, 100}, // 原唱
+            {100, 100, 100, 100, 100, 100}, // 原唱(重置)
             {  0, 100, 100, 100, 100, 100}, // 纯伴奏
             {100,   0,   0,   0,   0,   0}, // 纯人声
             {100, 100, 100,   0,   0, 100}, // 去鼓贝
-            {  0, 115,   0,   0,   0,   0}, // 纯钢琴
+            {  0, 105, 105,   0,   0,   0}, // 钢琴吉他
         };
-        static const wchar_t* kNames[5] = {L"原唱", L"纯伴奏", L"纯人声", L"去鼓贝", L"纯钢琴"};
+        static const wchar_t* kNames[5] = {L"已重置原唱", L"纯伴奏", L"纯人声", L"去鼓贝", L"钢琴吉他"};
         stem_muted_.fill(false);
         stem_solo_.fill(false);
         for (int i = 0; i < 6; ++i) stem_vals_[i] = kPresets[idx][i];
@@ -621,16 +753,26 @@ private:
         else if (idx == 1) main_mix_ = 100;
         else if (idx == 2) main_mix_ = -100;
         push_gains();
-        if (!booting_) status_text_ = kNames[idx];
+        if (!booting_ && !offline_running_) status_text_ = kNames[idx];
         render();
     }
 
-    // ---------------- Engine Start / Stop / Mode Switch ----------------
+    // ---------------- Engine Start / Stop / Hot Mode Switch ----------------
 
     void toggle_engine() {
+        if (offline_running_) {
+            offline_cancel_.store(true);
+            offline_stage_ = L"正在取消…";
+            render();
+            return;
+        }
         if (booting_) return;
         if (engine_.is_running()) {
             engine_.stop();
+            KillTimer(hwnd_, TIMER_METER);
+            default_is_cable_ = false;
+            meter_level_ = 0.0f;
+            silent_sec_ = 0.0;
             dot_color_ = Gdiplus::Color(255, 185, 192, 200);
             status_text_ = L"已停止";
             render();
@@ -641,6 +783,7 @@ private:
 
     void start_engine_async() {
         booting_ = true;
+        default_is_cable_ = false;
         dot_color_ = Gdiplus::Color(255, 240, 173, 78);
         status_text_ = L"加载中…";
         render();
@@ -655,6 +798,7 @@ private:
             if (engine_.start(req_mode, err)) {
                 auto st = engine_.get_stats();
                 res->latency = st.latency_sec;
+                res->default_is_cable = st.default_is_cable;
                 res->out_dev = st.output_device_name;
                 PostMessageW(hw, WM_APP_BOOT_OK, 0, reinterpret_cast<LPARAM>(res));
             } else {
@@ -666,7 +810,7 @@ private:
     }
 
     void toggle_mode() {
-        if (booting_) return;
+        if (booting_ || offline_running_) return;
         auto modes = engine_.available_modes();
         if (modes.size() < 2) return;
         size_t idx = 0;
@@ -675,7 +819,10 @@ private:
         }
         engine::Mode next_mode = modes[(idx + 1) % modes.size()];
         bool was_running = engine_.is_running();
-        if (was_running) engine_.stop();
+        if (was_running) {
+            engine_.stop();
+            KillTimer(hwnd_, TIMER_METER);
+        }
 
         mode_ = next_mode;
         expanded_ = (mode_ == engine::Mode::SixStem);
@@ -696,6 +843,63 @@ private:
         save_state();
         resize_keep_bottom();
     }
+
+    // ---------------- Built-in Offline Audio File Separation ----------------
+
+    void browse_and_separate_file() {
+        if (booting_ || offline_running_) return;
+        wchar_t file_buf[MAX_PATH * 2] = {};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = hwnd_;
+        ofn.lpstrFilter = L"音视频文件 (*.mp3;*.wav;*.flac;*.m4a;*.aac;*.mp4;*.wma)\0*.mp3;*.wav;*.flac;*.m4a;*.aac;*.mp4;*.wma\0所有文件 (*.*)\0*.*\0";
+        ofn.lpstrFile = file_buf;
+        ofn.nMaxFile = ARRAYSIZE(file_buf);
+        ofn.lpstrTitle = L"选择要离线精分导出的音视频文件";
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameW(&ofn)) {
+            start_offline_separation(file_buf);
+        }
+    }
+
+    void start_offline_separation(const std::wstring& path) {
+        if (booting_ || offline_running_) return;
+        if (!is_supported_audio_ext(path)) {
+            MessageBoxW(hwnd_, L"目前离线精分支持 MP3 / WAV / FLAC / M4A / AAC / MP4 / WMA 文件。", L"格式不支持", MB_ICONINFORMATION | MB_OK);
+            return;
+        }
+        if (offline_thread_.joinable()) offline_thread_.join();
+
+        if (engine_.is_running()) {
+            engine_.stop();
+            KillTimer(hwnd_, TIMER_METER);
+        }
+
+        offline_running_ = true;
+        offline_cancel_.store(false);
+        offline_progress_ = 0.02f;
+        offline_stage_ = L"准备精分…";
+        dot_color_ = Gdiplus::Color(255, 77, 163, 255);
+        status_text_ = L"离线精分中";
+        render();
+
+        engine::Mode req_mode = mode_;
+        HWND hw = hwnd_;
+        offline_thread_ = std::thread([this, path, req_mode, hw]() {
+            auto* done = new OfflineDoneMsg();
+            std::string err;
+            auto cb = [hw](float p, const std::wstring& stg) {
+                auto* pm = new OfflineProgMsg{ p, stg };
+                PostMessageW(hw, WM_APP_OFFLINE_PROG, 0, reinterpret_cast<LPARAM>(pm));
+            };
+            done->ok = engine_.separate_audio_file(path, req_mode, offline_cancel_, cb, done->res, err);
+            done->cancelled = done->res.cancelled;
+            if (!done->ok && !done->cancelled) done->err_msg = utf8_to_wide(err);
+            PostMessageW(hw, WM_APP_OFFLINE_DONE, 0, reinterpret_cast<LPARAM>(done));
+        });
+    }
+
+    // ---------------- Popup Menus ----------------
 
     void show_app_popup(int screen_x, int screen_y) {
         HMENU menu = CreatePopupMenu();
@@ -757,6 +961,86 @@ private:
         }
     }
 
+    void show_more_popup(int screen_x, int screen_y, bool from_tray = false) {
+        HMENU menu = CreatePopupMenu();
+
+        if (from_tray) {
+            AppendMenuW(menu, MF_STRING, CMD_MORE_SHOW, tray_hidden_ ? L"显示悬浮面板" : L"唤醒悬浮面板");
+            AppendMenuW(menu, MF_STRING, CMD_MORE_TOGGLE, engine_.is_running() ? L"■ 停止实时分离" : L"▶ 启动实时分离");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(menu, MF_STRING, CMD_MORE_VOCAL, L"快捷切：纯人声 (Ctrl+Alt+1)");
+            AppendMenuW(menu, MF_STRING, CMD_MORE_ORIG,  L"快捷切：原唱 (Ctrl+Alt+2)");
+            AppendMenuW(menu, MF_STRING, CMD_MORE_INST,  L"快捷切：纯伴奏 (Ctrl+Alt+3)");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        }
+
+        UINT off_fl = MF_STRING | ((booting_ || offline_running_) ? MF_GRAYED : 0);
+        AppendMenuW(menu, off_fl, CMD_MORE_OFFLINE, L"离线精分音频 / MP4 文件...");
+
+        // Output playback device submenu
+        std::vector<std::wstring> devs = engine_.list_playback_devices();
+        std::wstring pref = engine_.preferred_output_device();
+        HMENU dev_sub = CreatePopupMenu();
+        AppendMenuW(dev_sub, MF_STRING | (pref.empty() ? MF_CHECKED : MF_UNCHECKED),
+                    CMD_DEV_AUTO, L"自动（跟随系统默认耳机/音箱）");
+        if (!devs.empty()) AppendMenuW(dev_sub, MF_SEPARATOR, 0, nullptr);
+        for (size_t i = 0; i < devs.size(); ++i) {
+            UINT fl = MF_STRING | (devs[i] == pref ? MF_CHECKED : MF_UNCHECKED);
+            AppendMenuW(dev_sub, fl, CMD_DEV_ITEM_BASE + i, devs[i].c_str());
+        }
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(dev_sub), L"指定听音耳机 / 扬声器");
+
+        AppendMenuW(menu, MF_STRING | (hotkeys_enabled_ ? MF_CHECKED : MF_UNCHECKED),
+                    CMD_MORE_HOTKEYS, L"全局快捷键 (Ctrl+Alt+S / 1 / 2 / 3)");
+
+        if (!from_tray) {
+            AppendMenuW(menu, MF_STRING, CMD_MORE_TRAY, L"隐藏到右下角系统托盘");
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(menu, MF_STRING, CMD_MORE_EXIT, L"退出伴唱分轨");
+
+        SetForegroundWindow(hwnd_);
+        int cmd = TrackPopupMenuEx(menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD, screen_x, screen_y, hwnd_, nullptr);
+        DestroyMenu(menu);
+
+        if (cmd == CMD_MORE_SHOW) {
+            show_from_tray();
+        } else if (cmd == CMD_MORE_TOGGLE) {
+            toggle_engine();
+        } else if (cmd == CMD_MORE_VOCAL) {
+            set_main_mix(-100); render();
+        } else if (cmd == CMD_MORE_ORIG) {
+            set_main_mix(0); render();
+        } else if (cmd == CMD_MORE_INST) {
+            set_main_mix(100); render();
+        } else if (cmd == CMD_MORE_OFFLINE) {
+            browse_and_separate_file();
+        } else if (cmd == CMD_MORE_HOTKEYS) {
+            hotkeys_enabled_ = !hotkeys_enabled_;
+            if (hotkeys_enabled_) register_hotkeys();
+            else unregister_hotkeys();
+            save_state();
+            status_text_ = hotkeys_enabled_ ? L"热键已开启" : L"热键已关闭";
+            render();
+        } else if (cmd == CMD_MORE_TRAY) {
+            hide_to_tray();
+        } else if (cmd == CMD_MORE_EXIT) {
+            DestroyWindow(hwnd_);
+        } else if (cmd == CMD_DEV_AUTO || (cmd >= CMD_DEV_ITEM_BASE && cmd < CMD_DEV_ITEM_BASE + static_cast<int>(devs.size()))) {
+            std::wstring new_dev = (cmd == CMD_DEV_AUTO) ? L"" : devs[cmd - CMD_DEV_ITEM_BASE];
+            engine_.set_preferred_output_device(new_dev);
+            save_state();
+            if (engine_.is_running() && !booting_ && !offline_running_) {
+                engine_.stop();
+                KillTimer(hwnd_, TIMER_METER);
+                start_engine_async();
+            } else {
+                status_text_ = new_dev.empty() ? L"输出: 自动" : L"已指定耳机";
+                render();
+            }
+        }
+    }
+
     // ---------------- Per-Pixel Alpha GDI+ Rendering ----------------
 
     void render() {
@@ -767,7 +1051,7 @@ private:
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = W;
-        bmi.bmiHeader.biHeight = -H; // top-down
+        bmi.bmiHeader.biHeight = -H;
         bmi.bmiHeader.biPlanes = 1;
         bmi.bmiHeader.biBitCount = 32;
         bmi.bmiHeader.biCompression = BI_RGB;
@@ -798,9 +1082,9 @@ private:
             }
 
             // Main frosted translucent card
-            Gdiplus::SolidBrush card_bg(Gdiplus::Color(224, 250, 251, 253));
+            Gdiplus::SolidBrush card_bg(Gdiplus::Color(228, 250, 251, 253));
             fill_rounded_rect(g, card_bg, ox, oy, cw, ch, 12.0f);
-            Gdiplus::Pen card_border(Gdiplus::Color(170, 255, 255, 255), 1.2f);
+            Gdiplus::Pen card_border(Gdiplus::Color(175, 255, 255, 255), 1.2f);
             draw_rounded_rect(g, card_border, ox + 0.6f, oy + 0.6f, cw - 1.2f, ch - 1.2f, 12.0f);
 
             Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
@@ -808,6 +1092,7 @@ private:
             Gdiplus::Font f_chip(&ff, 11.0f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::Font f_chip_b(&ff, 11.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
             Gdiplus::Font f_small(&ff, 10.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font f_tiny(&ff, 9.8f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
             Gdiplus::Font f_btn(&ff, 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
 
             Gdiplus::StringFormat sf_center;
@@ -824,11 +1109,10 @@ private:
             const float top_y = oy + 12.0f;
             const bool is6 = (mode_ == engine::Mode::SixStem);
             Gdiplus::SolidBrush br_dark(Gdiplus::Color(255, 26, 28, 32));
-            Gdiplus::RectF title_rc(ox + 16.0f, top_y, 100.0f, 22.0f);
+            Gdiplus::RectF title_rc(ox + 16.0f, top_y, 82.0f, 22.0f);
             g.DrawString(is6 ? L"伴唱 · 6轨" : L"伴唱 · 2轨", -1, &f_title, title_rc, &sf_left, &br_dark);
 
-            // Right-to-left buttons on top bar
-            float rx = ox + cw - 16.0f;
+            float rx = ox + cw - 14.0f;
             auto draw_chip = [&](int id, const std::wstring& text, float w, Gdiplus::Color bg, Gdiplus::Color fg, bool bold = false) {
                 rx -= w;
                 bool hov = (hover_id_ == id);
@@ -839,34 +1123,34 @@ private:
                 Gdiplus::RectF tr(rx, top_y, w, 22.0f);
                 g.DrawString(text.c_str(), -1, bold ? &f_chip_b : &f_chip, tr, &sf_center, &tf);
                 hits_.push_back({id, rx, top_y, w, 22.0f});
-                rx -= 6.0f;
+                rx -= 5.0f;
             };
 
-            draw_chip(HIT_CLOSE_BTN, L"✕", 24.0f, Gdiplus::Color(20, 0, 0, 0), Gdiplus::Color(255, 74, 79, 88));
+            draw_chip(HIT_CLOSE_BTN, L"✕", 22.0f, Gdiplus::Color(20, 0, 0, 0), Gdiplus::Color(255, 74, 79, 88));
+            draw_chip(HIT_MORE_BTN,  L"⋯", 24.0f, Gdiplus::Color(20, 0, 0, 0), Gdiplus::Color(255, 62, 67, 76), true);
             if (is6) {
-                draw_chip(HIT_EXPAND_BTN, expanded_ ? L"收起 ▴" : L"推子 ▾", 48.0f,
+                draw_chip(HIT_EXPAND_BTN, expanded_ ? L"收起▴" : L"推子▾", 44.0f,
                           Gdiplus::Color(20, 0, 0, 0), Gdiplus::Color(255, 62, 67, 76));
             }
             std::wstring app_lbl = current_app_label();
-            if (app_lbl.size() > 5) app_lbl = app_lbl.substr(0, 5);
-            float app_w = std::max(44.0f, 16.0f + app_lbl.size() * 11.0f);
+            if (app_lbl.size() > 4) app_lbl = app_lbl.substr(0, 4);
+            float app_w = std::max(40.0f, 14.0f + app_lbl.size() * 11.0f);
             draw_chip(HIT_APP_BTN, app_lbl, app_w, Gdiplus::Color(20, 0, 0, 0), Gdiplus::Color(255, 62, 67, 76));
 
             std::wstring m_lbl = engine_.mode_display_name(mode_);
             if (mode_ == engine::Mode::SixStem) {
-                draw_chip(HIT_MODE_BTN, m_lbl, 58.0f,
+                draw_chip(HIT_MODE_BTN, m_lbl, 56.0f,
                           Gdiplus::Color(38, 255, 106, 61), Gdiplus::Color(255, 200, 70, 28), true);
             } else if (mode_ == engine::Mode::TwoStemHQ) {
-                draw_chip(HIT_MODE_BTN, m_lbl, 58.0f,
+                draw_chip(HIT_MODE_BTN, m_lbl, 56.0f,
                           Gdiplus::Color(38, 138, 63, 252), Gdiplus::Color(255, 106, 36, 198), true);
             } else {
-                draw_chip(HIT_MODE_BTN, m_lbl, 58.0f,
+                draw_chip(HIT_MODE_BTN, m_lbl, 56.0f,
                           Gdiplus::Color(38, 77, 163, 255), Gdiplus::Color(255, 29, 93, 179), true);
             }
 
-            // Status dot just left of mode button
             Gdiplus::SolidBrush dot_br(dot_color_);
-            g.FillEllipse(&dot_br, rx - 10.0f, top_y + 7.0f, 8.0f, 8.0f);
+            g.FillEllipse(&dot_br, rx - 9.0f, top_y + 7.0f, 8.0f, 8.0f);
 
             // --- 2. Main Mix Slider ---
             const float sl_x = ox + 20.0f;
@@ -894,26 +1178,24 @@ private:
                 hits_.push_back({HIT_MAIN_SLIDER, sl_x - 6.0f, sl_y - 8.0f, sl_w + 12.0f, 22.0f});
             }
 
-            // Marks under main slider
             Gdiplus::SolidBrush br_muted(Gdiplus::Color(255, 134, 140, 150));
             g.DrawString(L"纯人声", -1, &f_small, Gdiplus::RectF(sl_x, sl_y + 13.0f, 60.0f, 16.0f), &sf_left, &br_muted);
             g.DrawString(L"原唱",   -1, &f_small, Gdiplus::RectF(sl_x + sl_w / 2 - 30.0f, sl_y + 13.0f, 60.0f, 16.0f), &sf_center, &br_muted);
             g.DrawString(L"纯伴奏", -1, &f_small, Gdiplus::RectF(sl_x + sl_w - 60.0f, sl_y + 13.0f, 60.0f, 16.0f), &sf_right, &br_muted);
 
             // --- 3. Expandable 6-Stem Mixer Box ---
-            float bottom_y = oy + 94.0f;
+            float bottom_y = oy + 92.0f;
             if (is6 && expanded_) {
                 const float bx = ox + 16.0f;
-                const float by = oy + 88.0f;
+                const float by = oy + 86.0f;
                 const float bw = cw - 32.0f;
-                const float bh = 264.0f;
-                Gdiplus::SolidBrush box_bg(Gdiplus::Color(165, 255, 255, 255));
+                const float bh = 266.0f;
+                Gdiplus::SolidBrush box_bg(Gdiplus::Color(168, 255, 255, 255));
                 fill_rounded_rect(g, box_bg, bx, by, bw, bh, 8.0f);
                 Gdiplus::Pen box_bd(Gdiplus::Color(22, 0, 0, 0), 1.0f);
                 draw_rounded_rect(g, box_bd, bx, by, bw, bh, 8.0f);
 
-                // 5 Preset buttons
-                static const wchar_t* kPreLabels[5] = {L"原唱", L"纯伴奏", L"纯人声", L"去鼓贝", L"纯钢琴"};
+                static const wchar_t* kPreLabels[5] = {L"重置", L"纯伴奏", L"纯人声", L"去鼓贝", L"钢琴吉他"};
                 const float pw_btn = (bw - 16.0f - 4 * 5.0f) / 5.0f;
                 for (int p = 0; p < 5; ++p) {
                     float px = bx + 8.0f + p * (pw_btn + 5.0f);
@@ -926,7 +1208,6 @@ private:
                     hits_.push_back({HIT_PRESET_BASE + p, px, py, pw_btn, 23.0f});
                 }
 
-                // 6 Stem fader rows
                 const float row_start_y = by + 42.0f;
                 const float row_step = 36.0f;
                 for (int i = 0; i < 6; ++i) {
@@ -951,13 +1232,11 @@ private:
                     g.DrawEllipse(&bp, hx - 6.0f, fy - 4.0f, 12.0f, 12.0f);
                     hits_.push_back({HIT_STEM_SLIDER_BASE + i, fx - 4.0f, ry, fw + 8.0f, 22.0f});
 
-                    // Percentage label
                     wchar_t vtxt[16];
                     swprintf(vtxt, 16, L"%d%%", stem_vals_[i]);
                     Gdiplus::SolidBrush vbr(Gdiplus::Color(255, 108, 114, 124));
                     g.DrawString(vtxt, -1, &f_small, Gdiplus::RectF(fx + fw + 6.0f, ry, 36.0f, 22.0f), &sf_right, &vbr);
 
-                    // M button
                     float mx = bx + bw - 54.0f;
                     bool m_on = stem_muted_[i];
                     Gdiplus::SolidBrush mb(m_on ? Gdiplus::Color(255, 255, 106, 61) : Gdiplus::Color(18, 0, 0, 0));
@@ -966,7 +1245,6 @@ private:
                     g.DrawString(L"M", -1, &f_chip_b, Gdiplus::RectF(mx, ry + 1.0f, 21.0f, 20.0f), &sf_center, &mt);
                     hits_.push_back({HIT_STEM_MUTE_BASE + i, mx, ry + 1.0f, 21.0f, 20.0f});
 
-                    // S button
                     float sx = bx + bw - 29.0f;
                     bool s_on = stem_solo_[i];
                     Gdiplus::SolidBrush sb(s_on ? Gdiplus::Color(255, 255, 106, 61) : Gdiplus::Color(18, 0, 0, 0));
@@ -983,24 +1261,82 @@ private:
             const float btn_x = ox + 16.0f;
             const float btn_w = cw - 124.0f;
             const float btn_h = 30.0f;
-            Gdiplus::Color pri_col = booting_
-                ? Gdiplus::Color(255, 240, 168, 146)
-                : (hover_id_ == HIT_PRIMARY_BTN ? Gdiplus::Color(255, 255, 125, 85) : Gdiplus::Color(255, 255, 106, 61));
+            Gdiplus::Color pri_col = offline_running_
+                ? Gdiplus::Color(255, 92, 118, 232)
+                : (booting_
+                    ? Gdiplus::Color(255, 240, 168, 146)
+                    : (hover_id_ == HIT_PRIMARY_BTN ? Gdiplus::Color(255, 255, 125, 85) : Gdiplus::Color(255, 255, 106, 61)));
             Gdiplus::SolidBrush pri_br(pri_col);
             fill_rounded_rect(g, pri_br, btn_x, bottom_y, btn_w, btn_h, 6.0f);
             Gdiplus::SolidBrush white_br(Gdiplus::Color(255, 255, 255, 255));
-            std::wstring btn_txt = booting_
-                ? (L"加载 " + engine_.mode_display_name(mode_) + L"…")
-                : (engine_.is_running() ? L"■ 停止" : L"▶ 启动分离");
+            std::wstring btn_txt = offline_running_
+                ? (L"✕ 取消 (" + offline_stage_ + L")")
+                : (booting_
+                    ? (L"加载 " + engine_.mode_display_name(mode_) + L"…")
+                    : (engine_.is_running() ? L"■ 停止" : L"▶ 启动分离"));
             g.DrawString(btn_txt.c_str(), -1, &f_btn, Gdiplus::RectF(btn_x, bottom_y, btn_w, btn_h), &sf_center, &white_br);
             hits_.push_back({HIT_PRIMARY_BTN, btn_x, bottom_y, btn_w, btn_h});
 
             Gdiplus::SolidBrush st_br(Gdiplus::Color(255, 118, 124, 134));
             g.DrawString(status_text_.c_str(), -1, &f_small,
                          Gdiplus::RectF(btn_x + btn_w + 8.0f, bottom_y, 84.0f, btn_h), &sf_right, &st_br);
+
+            // --- 5. Bottom live input level meter / smart diagnostics / offline progress bar ---
+            const float bar_x = ox + 16.0f;
+            const float bar_y = bottom_y + btn_h + 7.0f;
+            const float bar_w = cw - 32.0f;
+            const float bar_h = 16.0f;
+
+            if (offline_running_) {
+                Gdiplus::SolidBrush trk(Gdiplus::Color(30, 77, 163, 255));
+                fill_rounded_rect(g, trk, bar_x, bar_y + 4.0f, bar_w, 7.0f, 3.5f);
+                float pw_fill = std::max(7.0f, bar_w * std::clamp(offline_progress_, 0.0f, 1.0f));
+                Gdiplus::LinearGradientBrush pg(
+                    Gdiplus::PointF(bar_x, bar_y), Gdiplus::PointF(bar_x + bar_w, bar_y),
+                    Gdiplus::Color(255, 77, 163, 255), Gdiplus::Color(255, 148, 85, 252));
+                fill_rounded_rect(g, pg, bar_x, bar_y + 4.0f, pw_fill, 7.0f, 3.5f);
+            } else if (engine_.is_running()) {
+                if (default_is_cable_) {
+                    Gdiplus::SolidBrush warn_bg(Gdiplus::Color(28, 229, 83, 75));
+                    fill_rounded_rect(g, warn_bg, bar_x, bar_y, bar_w, bar_h, 4.0f);
+                    Gdiplus::SolidBrush warn_fg(Gdiplus::Color(255, 200, 52, 46));
+                    g.DrawString(L"⚠ 系统默认播放误设为CABLE · 请改回你的耳机", -1, &f_tiny,
+                                 Gdiplus::RectF(bar_x + 4.0f, bar_y, bar_w - 8.0f, bar_h), &sf_center, &warn_fg);
+                    hits_.push_back({HIT_DIAG_BAR, bar_x, bar_y, bar_w, bar_h});
+                } else if (silent_sec_ >= 3.0) {
+                    Gdiplus::SolidBrush warn_bg(Gdiplus::Color(28, 240, 155, 45));
+                    fill_rounded_rect(g, warn_bg, bar_x, bar_y, bar_w, bar_h, 4.0f);
+                    Gdiplus::SolidBrush warn_fg(Gdiplus::Color(255, 185, 102, 12));
+                    g.DrawString(L"未收到声音 · 请把音乐软件输出设为 CABLE Input", -1, &f_tiny,
+                                 Gdiplus::RectF(bar_x + 4.0f, bar_y, bar_w - 8.0f, bar_h), &sf_center, &warn_fg);
+                    hits_.push_back({HIT_DIAG_BAR, bar_x, bar_y, bar_w, bar_h});
+                } else {
+                    // Live input level meter + active speaker name
+                    Gdiplus::SolidBrush lbl_br(Gdiplus::Color(255, 128, 134, 144));
+                    g.DrawString(L"输入", -1, &f_tiny, Gdiplus::RectF(bar_x, bar_y, 26.0f, bar_h), &sf_left, &lbl_br);
+                    const float mx = bar_x + 28.0f;
+                    const float mw = bar_w - 134.0f;
+                    Gdiplus::SolidBrush trk(Gdiplus::Color(24, 0, 0, 0));
+                    fill_rounded_rect(g, trk, mx, bar_y + 5.0f, mw, 6.0f, 3.0f);
+                    if (meter_level_ > 0.01f) {
+                        float lw = std::max(6.0f, mw * std::clamp(meter_level_, 0.0f, 1.0f));
+                        Gdiplus::LinearGradientBrush mg(
+                            Gdiplus::PointF(mx, bar_y), Gdiplus::PointF(mx + mw, bar_y),
+                            Gdiplus::Color(255, 63, 185, 80), Gdiplus::Color(255, 77, 163, 255));
+                        fill_rounded_rect(g, mg, mx, bar_y + 5.0f, lw, 6.0f, 3.0f);
+                    }
+                    std::wstring dev_short = active_out_dev_;
+                    if (dev_short.size() > 12) dev_short = dev_short.substr(0, 11) + L"…";
+                    g.DrawString(dev_short.c_str(), -1, &f_tiny,
+                                 Gdiplus::RectF(mx + mw + 6.0f, bar_y, 100.0f, bar_h), &sf_right, &lbl_br);
+                }
+            } else {
+                Gdiplus::SolidBrush hint_br(Gdiplus::Color(255, 148, 154, 164));
+                g.DrawString(L"支持拖入 MP3/M4A/WAV/MP4 离线精分 · 点 ⋯ 设置", -1, &f_tiny,
+                             Gdiplus::RectF(bar_x, bar_y, bar_w, bar_h), &sf_center, &hint_br);
+            }
         }
 
-        // Present via UpdateLayeredWindow (true per-pixel alpha!)
         POINT pt_src{0, 0};
         SIZE sz_wnd{W, H};
         BLENDFUNCTION bf{};
@@ -1043,7 +1379,7 @@ private:
             float frac = std::clamp((lx - fx) / fw, 0.0f, 1.0f);
             stem_vals_[idx] = static_cast<int>(std::round(frac * 200.0f));
             push_gains();
-            if (!booting_) status_text_ = L"自定义 6 轨";
+            if (!booting_ && !offline_running_) status_text_ = L"自定义 6 轨";
             render();
         }
     }
@@ -1063,30 +1399,59 @@ private:
 
     LRESULT handle_msg(UINT msg, WPARAM wp, LPARAM lp) {
         switch (msg) {
-            case WM_APP_WAKEUP: {
-                // Single-instance wakeup: bring existing panel to front!
-                was_hidden_ = false;
-                ShowWindow(hwnd_, SW_SHOW);
-                SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-                SetWindowPos(hwnd_, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-                SetForegroundWindow(hwnd_);
+            case WM_APP_WAKEUP:
+                show_from_tray();
+                return 0;
+
+            case WM_APP_TRAY:
+                if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_LBUTTONDBLCLK) {
+                    show_from_tray();
+                } else if (LOWORD(lp) == WM_RBUTTONUP) {
+                    POINT pt{};
+                    GetCursorPos(&pt);
+                    show_more_popup(pt.x, pt.y, true);
+                }
+                return 0;
+
+            case WM_HOTKEY:
+                if (wp == HK_TOGGLE) toggle_engine();
+                else if (wp == HK_VOCAL) { set_main_mix(-100); render(); }
+                else if (wp == HK_ORIG)  { set_main_mix(0);    render(); }
+                else if (wp == HK_INST)  { set_main_mix(100);  render(); }
+                return 0;
+
+            case WM_DROPFILES: {
+                HDROP hdrop = reinterpret_cast<HDROP>(wp);
+                wchar_t path_buf[MAX_PATH * 2] = {};
+                if (DragQueryFileW(hdrop, 0, path_buf, ARRAYSIZE(path_buf)) > 0) {
+                    start_offline_separation(path_buf);
+                }
+                DragFinish(hdrop);
                 return 0;
             }
+
             case WM_APP_BOOT_OK: {
                 auto* res = reinterpret_cast<BootResult*>(lp);
                 booting_ = false;
-                dot_color_ = Gdiplus::Color(255, 63, 185, 80);
+                default_is_cable_ = res->default_is_cable;
+                active_out_dev_ = res->out_dev;
+                dot_color_ = default_is_cable_
+                    ? Gdiplus::Color(255, 240, 155, 45)
+                    : Gdiplus::Color(255, 63, 185, 80);
                 wchar_t buf[64];
                 std::wstring mtag = engine_.mode_display_name(res->mode);
                 swprintf(buf, 64, L"%ls · %.1fs", mtag.c_str(), res->latency);
                 status_text_ = buf;
                 delete res;
+                SetTimer(hwnd_, TIMER_METER, 66, nullptr); // ~15Hz smooth live meter while running
                 render();
                 return 0;
             }
+
             case WM_APP_BOOT_FAIL: {
                 auto* res = reinterpret_cast<BootResult*>(lp);
                 booting_ = false;
+                KillTimer(hwnd_, TIMER_METER);
                 dot_color_ = Gdiplus::Color(255, 229, 83, 75);
                 status_text_ = L"启动失败";
                 render();
@@ -1094,9 +1459,65 @@ private:
                 delete res;
                 return 0;
             }
-            case WM_TIMER:
-                if (wp == TIMER_FOLLOW) follow_host();
+
+            case WM_APP_OFFLINE_PROG: {
+                auto* pm = reinterpret_cast<OfflineProgMsg*>(lp);
+                offline_progress_ = pm->progress;
+                offline_stage_ = pm->stage;
+                delete pm;
+                render();
                 return 0;
+            }
+
+            case WM_APP_OFFLINE_DONE: {
+                auto* dm = reinterpret_cast<OfflineDoneMsg*>(lp);
+                if (offline_thread_.joinable()) offline_thread_.join();
+                offline_running_ = false;
+                if (dm->ok) {
+                    dot_color_ = Gdiplus::Color(255, 63, 185, 80);
+                    status_text_ = L"导出完成";
+                    render();
+                    wchar_t info[512];
+                    swprintf(info, 512,
+                             L"离线精分已完成（耗时 %.1f 秒，共生成 %zu 个 WAV 文件）！\n\n输出目录：\n%ls\n\n是否立即打开输出文件夹？",
+                             dm->res.elapsed_sec, dm->res.created_files.size(), dm->res.out_dir.c_str());
+                    if (MessageBoxW(hwnd_, info, L"离线精分完成", MB_ICONINFORMATION | MB_YESNO) == IDYES) {
+                        ShellExecuteW(nullptr, L"open", dm->res.out_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    }
+                } else if (dm->cancelled) {
+                    dot_color_ = Gdiplus::Color(255, 185, 192, 200);
+                    status_text_ = L"已取消";
+                    render();
+                } else {
+                    dot_color_ = Gdiplus::Color(255, 229, 83, 75);
+                    status_text_ = L"导出失败";
+                    render();
+                    MessageBoxW(hwnd_, dm->err_msg.c_str(), L"离线精分失败", MB_ICONWARNING | MB_OK);
+                }
+                delete dm;
+                return 0;
+            }
+
+            case WM_TIMER:
+                if (wp == TIMER_FOLLOW) {
+                    follow_host();
+                } else if (wp == TIMER_METER && engine_.is_running()) {
+                    float lvl = engine_.get_input_level();
+                    double sil = engine_.get_silent_seconds();
+                    bool need_redraw = std::fabs(lvl - meter_level_) > 0.015f ||
+                                       ((sil >= 3.0) != (silent_sec_ >= 3.0));
+                    meter_level_ = lvl;
+                    silent_sec_ = sil;
+                    if (need_redraw && !tray_hidden_ && IsWindowVisible(hwnd_)) render();
+                }
+                return 0;
+
+            case WM_RBUTTONUP: {
+                POINT pt{};
+                GetCursorPos(&pt);
+                show_more_popup(pt.x, pt.y, false);
+                return 0;
+            }
 
             case WM_LBUTTONDOWN: {
                 float lx = static_cast<float>(GET_X_LPARAM(lp)) / dpi_scale_;
@@ -1117,6 +1538,19 @@ private:
                     show_app_popup(pt.x, pt.y);
                     return 0;
                 }
+                if (id == HIT_MORE_BTN) {
+                    POINT pt{ static_cast<LONG>(hr.x * dpi_scale_), static_cast<LONG>((hr.y + hr.h + 2) * dpi_scale_) };
+                    ClientToScreen(hwnd_, &pt);
+                    show_more_popup(pt.x, pt.y, false);
+                    return 0;
+                }
+                if (id == HIT_DIAG_BAR) {
+                    const wchar_t* tip = default_is_cable_
+                        ? L"检测到你的 Windows 系统默认播放设备被设成了 CABLE Input！\n\n正确设置方法：\n1. 把右下角 Windows 喇叭改回你正在戴的耳机/扬声器；\n2. 仅在音乐软件（网易云/QQ/汽水音乐）的设置里把输出改为 CABLE Input。"
+                        : L"当前未检测到来自 CABLE Output 的音乐信号。\n\n请确认：\n1. 音乐软件正在播放歌曲；\n2. 音乐软件设置里的音频输出已选为 CABLE Input (VB-Audio Virtual Cable)。";
+                    MessageBoxW(hwnd_, tip, L"音频路由诊断提示", MB_ICONINFORMATION | MB_OK);
+                    return 0;
+                }
                 if (id >= HIT_PRESET_BASE && id < HIT_PRESET_BASE + 5) {
                     apply_preset(id - HIT_PRESET_BASE);
                     return 0;
@@ -1125,7 +1559,7 @@ private:
                     int idx = id - HIT_STEM_MUTE_BASE;
                     stem_muted_[idx] = !stem_muted_[idx];
                     push_gains();
-                    if (!booting_) status_text_ = L"自定义 6 轨";
+                    if (!booting_ && !offline_running_) status_text_ = L"自定义 6 轨";
                     render();
                     return 0;
                 }
@@ -1136,7 +1570,7 @@ private:
                     push_gains();
                     bool any_s = false;
                     for (bool s : stem_solo_) if (s) any_s = true;
-                    if (!booting_) status_text_ = any_s ? L"独奏模式" : L"自定义 6 轨";
+                    if (!booting_ && !offline_running_) status_text_ = any_s ? L"独奏模式" : L"自定义 6 轨";
                     render();
                     return 0;
                 }
@@ -1202,6 +1636,11 @@ private:
 
             case WM_DESTROY:
                 KillTimer(hwnd_, TIMER_FOLLOW);
+                KillTimer(hwnd_, TIMER_METER);
+                offline_cancel_.store(true);
+                if (offline_thread_.joinable()) offline_thread_.join();
+                unregister_hotkeys();
+                remove_tray_icon();
                 engine_.stop();
                 PostQuitMessage(0);
                 return 0;
@@ -1209,6 +1648,7 @@ private:
         return DefWindowProcW(hwnd_, msg, wp, lp);
     }
 
+    HINSTANCE hinst_ = nullptr;
     std::wstring base_dir_;
     engine::StemEngine engine_;
     HWND hwnd_ = nullptr;
@@ -1220,6 +1660,21 @@ private:
     bool booting_ = false;
     bool follow_mode_ = true;
     bool was_hidden_ = false;
+    bool tray_hidden_ = false;
+    bool tray_added_ = false;
+    bool hotkeys_enabled_ = true;
+    bool hotkeys_registered_ = false;
+
+    bool default_is_cable_ = false;
+    float meter_level_ = 0.0f;
+    double silent_sec_ = 0.0;
+    std::wstring active_out_dev_;
+
+    bool offline_running_ = false;
+    std::atomic<bool> offline_cancel_{false};
+    float offline_progress_ = 0.0f;
+    std::wstring offline_stage_;
+    std::thread offline_thread_;
 
     int main_mix_ = 0;
     std::array<int, 6> stem_vals_;
@@ -1243,7 +1698,6 @@ private:
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
-    // 1. Global single-instance mutex: NEVER allow two panels to run simultaneously
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, kMutexName);
     if (hMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(kWndClass, nullptr);
@@ -1254,11 +1708,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
         return 0;
     }
 
-    // 2. Per-monitor DPI awareness + taskbar AppUserModelID
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     SetCurrentProcessExplicitAppUserModelID(L"CompanionPanel.Stem6.Native.2026");
 
-    // 3. Init GDI+
     Gdiplus::GdiplusStartupInput gdip_in;
     ULONG_PTR gdip_tok = 0;
     Gdiplus::GdiplusStartup(&gdip_tok, &gdip_in, nullptr);
@@ -1280,6 +1732,5 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     Gdiplus::GdiplusShutdown(gdip_tok);
     if (hMutex) CloseHandle(hMutex);
-    // Clean fast exit so no detached audio/DML threads linger
     ExitProcess(0);
 }

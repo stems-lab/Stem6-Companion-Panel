@@ -56,6 +56,7 @@ try {
         "-o", $exePath,
         "-static", "-static-libgcc", "-static-libstdc++",
         "-lgdiplus", "-lgdi32", "-luser32", "-lole32", "-lshell32",
+        "-lcomdlg32", "-lmfplat", "-lmfreadwrite", "-lmfuuid",
         "-lpsapi", "-lwinmm", "-luuid", "-lpthread"
     )
 

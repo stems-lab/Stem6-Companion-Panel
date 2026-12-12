@@ -697,7 +697,7 @@
           </svg>
         </span>
         <span>伴唱分轨 Stem6</span>
-        <span class="brand-badge">v1.0.0 免费开源</span>
+        <span class="brand-badge">v1.1.0 免费开源</span>
       </a>
       <nav>
         <a class="hide-sm" href="#download">版本下载</a>
@@ -720,7 +720,7 @@
         </div>
         <h1>边听歌边实时拆出<br><span class="grad-text">纯人声 · 纯伴奏 · 6轨乐器</span></h1>
         <p class="hero-desc">
-          专为练歌、消音伴唱、乐器扒谱打造的轻量级悬浮面板。无需安装 Python 或任何运行库，下载解压双击即用，支持网易云、QQ音乐、汽水音乐等主流播放器实时监听。
+          专为练歌、消音伴唱、乐器扒谱打造的轻量级悬浮面板。无需安装 Python 或任何运行库，支持网易云/QQ/汽水音乐实时分轨，更内置<strong>拖入 MP3/M4A/WAV/MP4 离线精分导出</strong>、系统托盘与全局快捷键。
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="#download">↓ 选择版本免费下载</a>
@@ -728,11 +728,11 @@
         </div>
         <div class="hero-metrics">
           <div class="metric">
-            <strong>0.60 秒</strong>
+            <strong>0.66 秒</strong>
             <span>2 轨极速实测延迟</span>
           </div>
           <div class="metric">
-            <strong>~35 MB</strong>
+            <strong>~24 MB</strong>
             <span>待机内存占用</span>
           </div>
           <div class="metric">
@@ -831,10 +831,10 @@
 
         <div class="step-card">
           <div class="step-num">3</div>
-          <h3>双击软件，实时拖动滑块</h3>
+          <h3>双击软件，实时分离或拖文件导出</h3>
           <p>
-            解压压缩包后双击 <code>伴唱分轨.exe</code>，点绿色<strong>「▶ 启动分离」</strong>即可听到实时分离后的声音。<br>
-            拖动滑块切换纯人声 / 原唱 / 纯伴奏；切到「6轨精细」可展开人声、钢琴、吉他、鼓、贝斯、其他 6 路独立推子（<code>M</code>=静音，<code>S</code>=独奏）。
+            解压后双击 <code>伴唱分轨.exe</code>，点<strong>「▶ 启动分离」</strong>即可听实时分轨（底部带输入电平条与排错提示，支持全局热键 <code>Ctrl+Alt+S/1/2/3</code>）。<br>
+            <span class="hl">不装虚拟声卡也能用：</span>直接把本地 <code>MP3 / M4A / WAV / MP4</code> 拖进面板即可离线精分导出纯人声与伴奏！
           </p>
         </div>
       </div>
@@ -925,7 +925,7 @@
      *  页面就会自动把「国内网盘高速下载」设为首选主按钮！
      * ===================================================================== */
     const SITE_CONFIG = {
-      version: "v1.0.0",
+      version: "v1.1.0",
       // 可选：如果你在网盘里也放了 VB-CABLE 安装包，把链接填这里替代官网
       vbcableUrl: "https://vb-audio.com/Cable/",
       editions: [
@@ -937,22 +937,22 @@
           ribbonClass: "ribbon-blue",
           title: "版本 1：轻量全能版",
           subtitle: "日常听歌 + 练歌伴唱 + 6 轨扒谱全能首选",
-          size: "95.7 MB",
+          size: "95.8 MB",
           sizeNote: "压缩包 · 解压约 127 MB",
           tags: [
-            { text: "2轨极速 0.6s", cls: "mtag-b" },
+            { text: "2轨极速 0.66s", cls: "mtag-b" },
             { text: "2轨高质 1.2s", cls: "mtag-p" },
             { text: "6轨精细 0.9s", cls: "mtag-o" }
           ],
           features: [
-            "Voc_FT 极速单遍 + 双遍去噪高质模式",
-            "HTDemucs-6s 独立调节人声/钢琴/吉他/鼓/贝斯/其他",
-            "不到 100 MB，兼顾速度、清晰度与小体积"
+            "Voc_FT 极速单遍 + 双遍去噪高质 + 6轨独立推子",
+            "新增：拖入 MP3/M4A/MP4 离线精分 + 防破音软限幅",
+            "新增：实时电平诊断、指定耳机、托盘与全局热键"
           ],
           panUrl: "https://pan.baidu.com/s/14r8FuRhybyj3sFQoBtYq3g?pwd=qtng",
           panName: "百度网盘下载（选 Edition1 · 96MB）",
           panCode: "qtng",
-          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.0.0/Stem6-Companion-v1.0.0-Edition1-LightAllInOne.zip"
+          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.1.0/Stem6-Companion-v1.1.0-Edition1-LightAllInOne.zip"
         },
         {
           id: "e2",
@@ -962,22 +962,22 @@
           ribbonClass: "ribbon-purple",
           title: "版本 2：顶级人声全能版",
           subtitle: "内置原版 MelBand Roformer，极致纯净度",
-          size: "500.8 MB",
+          size: "500.9 MB",
           sizeNote: "压缩包 · 解压约 579 MB",
           tags: [
-            { text: "2轨极速 0.6s", cls: "mtag-b" },
-            { text: "2轨顶级 1.8s", cls: "mtag-p" },
+            { text: "2轨极速 0.66s", cls: "mtag-b" },
+            { text: "2轨顶级 1.85s", cls: "mtag-p" },
             { text: "6轨精细 0.9s", cls: "mtag-o" }
           ],
           features: [
-            "搭载原版 MelBand Roformer 人声模型",
-            "纯人声伴奏残留极低，听感通透干净",
-            "完整保留 2 轨极速与 6 轨乐器分轨"
+            "搭载原版 MelBand Roformer 顶级人声模型",
+            "支持离线拖入 MP3/M4A/MP4 跑 Roformer 精分导出",
+            "完整包含实时电平诊断、托盘热键与 6 轨混音"
           ],
           panUrl: "https://pan.baidu.com/s/14r8FuRhybyj3sFQoBtYq3g?pwd=qtng",
           panName: "百度网盘下载（选 Edition2 · 501MB）",
           panCode: "qtng",
-          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.0.0/Stem6-Companion-v1.0.0-Edition2-RoformerPro.zip"
+          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.1.0/Stem6-Companion-v1.1.0-Edition2-RoformerPro.zip"
         },
         {
           id: "e3",
@@ -987,21 +987,21 @@
           ribbonClass: "ribbon-green",
           title: "版本 3：极致轻量纯 2 轨版",
           subtitle: "只要人声与伴奏，追求最小体积与简洁界面",
-          size: "46.9 MB",
+          size: "47.0 MB",
           sizeNote: "压缩包 · 解压约 72 MB",
           tags: [
-            { text: "2轨极速 0.6s", cls: "mtag-b" },
+            { text: "2轨极速 0.66s", cls: "mtag-b" },
             { text: "2轨高质 1.2s", cls: "mtag-p" }
           ],
           features: [
-            "仅保留 2 轨极速与双遍去噪高质模式",
-            "界面自动精简隐藏 6 轨与推子栏",
-            "仅 46.9 MB，微信 / QQ 群随手直传"
+            "仅保留 2 轨极速与双遍去噪高质，自动隐藏 6 轨栏",
+            "完整支持拖入文件离线精分、托盘与全局热键",
+            "仅 47 MB，微信 / QQ 群随手直传"
           ],
           panUrl: "https://pan.baidu.com/s/14r8FuRhybyj3sFQoBtYq3g?pwd=qtng",
           panName: "百度网盘下载（选 Edition3 · 47MB）",
           panCode: "qtng",
-          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.0.0/Stem6-Companion-v1.0.0-Edition3-UltraLight2Stem.zip"
+          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.1.0/Stem6-Companion-v1.1.0-Edition3-UltraLight2Stem.zip"
         }
       ]
     };

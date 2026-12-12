@@ -15,8 +15,8 @@ namespace engine {
 
 enum class Mode {
     TwoStemFast = 0, // Voc_FT single-pass (~0.60s latency, 100ms safe margin)
-    TwoStemHQ   = 1, // Roformer (if roformer_vocals_wfp16.onnx exists, ~1.9s) OR Voc_FT dual-pass denoise (~1.2s)
-    SixStem     = 2, // HTDemucs-6s 6-stem mixer (~0.90s latency, only if htdemucs_6s_3.9s_wfp16.onnx exists)
+    TwoStemHQ   = 1, // Roformer (if roformer_vocals_wfp16.onnx exists, ~1.8s) OR Voc_FT dual-pass denoise (~1.2s)
+    SixStem     = 2, // HTDemucs-6s 6-stem mixer (~0.88s latency, only if htdemucs_6s_3.9s_wfp16.onnx exists)
 };
 
 // HTDemucs-6s output order: 0=drums, 1=bass, 2=other, 3=vocals, 4=guitar, 5=piano
@@ -38,7 +38,20 @@ struct EngineStats {
     int underrun = 0;
     int dropped = 0;
     bool using_dml = false;
+    bool default_is_cable = false;
+    float input_level = 0.0f;
+    double silent_sec = 0.0;
     std::wstring output_device_name;
+};
+
+struct OfflineResult {
+    std::wstring out_dir;
+    std::vector<std::wstring> created_files;
+    double duration_sec = 0.0;
+    double elapsed_sec = 0.0;
+    double vocals_rms = 0.0;
+    double inst_rms = 0.0;
+    bool cancelled = false;
 };
 
 struct ProcessedBlock {
@@ -50,6 +63,7 @@ struct ProcessedBlock {
 class StemEngine {
 public:
     using LogCallback = std::function<void(const std::string& kind, const std::string& msg)>;
+    using ProgressCallback = std::function<void(float progress_0_to_1, const std::wstring& stage)>;
 
     explicit StemEngine(const std::wstring& base_dir, LogCallback log_cb = nullptr);
     ~StemEngine();
@@ -60,6 +74,11 @@ public:
     std::vector<Mode> available_modes() const;
     std::wstring mode_display_name(Mode mode) const;
 
+    // Playback device management (empty preferred = auto default real headphone/speaker)
+    std::vector<std::wstring> list_playback_devices() const;
+    void set_preferred_output_device(const std::wstring& dev_name);
+    std::wstring preferred_output_device() const;
+
     bool load_model(Mode mode, std::string& err_out);
     void unload_model();
 
@@ -69,14 +88,27 @@ public:
     bool is_running() const { return running_.load(); }
     Mode current_mode() const { return mode_; }
     EngineStats get_stats() const;
+    float get_input_level() const { return input_level_.load(); }
+    double get_silent_seconds() const;
 
     void set_2stem_gains(float gv, float ga);
     void set_6stem_gains(const std::array<float, 6>& gains);
 
-    // Offline / simulation helpers
+    // Offline high-quality 50%-Hann overlap-add file separation (MP3 / WAV / FLAC -> WAV)
+    bool separate_audio_file(const std::wstring& input_path,
+                             Mode mode,
+                             std::atomic<bool>& cancel_flag,
+                             ProgressCallback progress_cb,
+                             OfflineResult& out_res,
+                             std::string& err_out);
+
+    // Offline / simulation test helpers
     void simulate_step(const float* in_interleaved, float* out_interleaved);
     bool start_worker_only(Mode mode, std::string& err_out);
     void stop_worker_only();
+
+    // Soft-knee limiter helper (exposed for unit verification)
+    static float soft_limit(float x);
 
 private:
     enum class Backend { VocFt = 0, Roformer = 1, Demucs6 = 2 };
@@ -93,6 +125,11 @@ private:
     void push_input_frames(const float* frames, uint32_t frame_count);
     void pull_output_frames(float* out, uint32_t frame_count);
     void log(const std::string& kind, const std::string& msg);
+
+    // Run single full window through currently loaded ONNX session -> planar stems [n_stems][win_len*2] (interleaved per stem)
+    bool infer_full_window_offline(const float* win_interleaved,
+                                   std::vector<float>& stems_out,
+                                   std::string& err_out);
 
     std::wstring base_dir_;
     LogCallback log_cb_;
@@ -125,8 +162,14 @@ private:
     std::atomic<float> ga_{1.0f};
     std::array<std::atomic<float>, 6> g6_;
 
+    // Live input metering & silence diagnostics (lock-free)
+    std::atomic<float> input_level_{0.0f};
+    std::atomic<int64_t> last_sound_ms_{0};
+    std::atomic<int64_t> start_time_ms_{0};
+
     mutable std::mutex mtx_;
     std::condition_variable cv_;
+    std::wstring preferred_output_dev_;
     std::deque<std::vector<float>> pending_;
     std::deque<std::vector<float>> jobq_;
     std::deque<ProcessedBlock> processed_;
