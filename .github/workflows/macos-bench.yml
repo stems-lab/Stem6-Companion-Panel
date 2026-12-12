@@ -35,10 +35,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download v1.0.0 -p "Stem6-Companion-v1.0.0-Edition2-RoformerPro.zip" -D ./rel_tmp
-          unzip -q ./rel_tmp/Stem6-Companion-v1.0.0-Edition2-RoformerPro.zip -d ./rel_tmp/extracted
-          mkdir -p ./models
-          find ./rel_tmp/extracted -name "*.onnx" -exec cp {} ./models/ \;
+          mkdir -p ./rel_tmp ./models
+          gh release download v1.0.0 -p "*Edition2*.zip" -D ./rel_tmp
+          python3 - << 'EOF'
+          import glob, os, zipfile
+          zpath = glob.glob("./rel_tmp/*.zip")[0]
+          print("Extracting ONNX models from:", zpath)
+          with zipfile.ZipFile(zpath, "r") as zf:
+              for info in zf.infolist():
+                  norm = info.filename.replace("\\", "/")
+                  if norm.lower().endswith(".onnx"):
+                      dst = os.path.join("./models", os.path.basename(norm))
+                      print(" ->", dst)
+                      with zf.open(info) as src, open(dst, "wb") as out:
+                          while True:
+                              buf = src.read(4 * 1024 * 1024)
+                              if not buf:
+                                  break
+                              out.write(buf)
+          EOF
           ls -lh ./models/
 
       - name: Compile bench_mac (arm64 C++17)
