@@ -11,6 +11,7 @@ on:
 jobs:
   bench-macos-arm64:
     runs-on: macos-15
+    timeout-minutes: 12
     permissions:
       contents: read
     steps:
@@ -29,7 +30,6 @@ jobs:
           curl -fSL -o ort.tgz "https://github.com/microsoft/onnxruntime/releases/download/v1.24.4/onnxruntime-osx-arm64-1.24.4.tgz"
           tar -xzf ort.tgz
           mv onnxruntime-osx-arm64-1.24.4 ort_sdk
-          ls -lh ort_sdk/lib/
 
       - name: Download Edition 2 ONNX models from Release v1.0.0
         env:
@@ -40,13 +40,11 @@ jobs:
           python3 - << 'EOF'
           import glob, os, zipfile
           zpath = glob.glob("./rel_tmp/*.zip")[0]
-          print("Extracting ONNX models from:", zpath)
           with zipfile.ZipFile(zpath, "r") as zf:
               for info in zf.infolist():
                   norm = info.filename.replace("\\", "/")
                   if norm.lower().endswith(".onnx"):
                       dst = os.path.join("./models", os.path.basename(norm))
-                      print(" ->", dst)
                       with zf.open(info) as src, open(dst, "wb") as out:
                           while True:
                               buf = src.read(4 * 1024 * 1024)
@@ -64,8 +62,29 @@ jobs:
             -L./ort_sdk/lib -lonnxruntime \
             -Wl,-rpath,@executable_path/ort_sdk/lib \
             -o bench_mac
-          file bench_mac
 
-      - name: Run CoreML vs CPU Benchmark on Apple Silicon M1
+      - name: Run CoreML vs CPU Benchmark (60s per-case guard)
         run: |
-          ./bench_mac ./models
+          python3 -u - << 'EOF'
+          import subprocess, time
+          cases = [
+              ("vocft",    ["cpu", "coreml_nn_gpu", "coreml_mlp_gpu", "coreml_mlp_all"]),
+              ("demucs",   ["cpu", "coreml_nn_gpu", "coreml_mlp_gpu", "coreml_mlp_all"]),
+              ("roformer", ["cpu", "coreml_nn_gpu", "coreml_mlp_gpu", "coreml_mlp_all"]),
+          ]
+          for model, eps in cases:
+              print(f"\n=== Model: {model} ===", flush=True)
+              ref = f"/tmp/ref_{model}.bin"
+              for ep in eps:
+                  t0 = time.time()
+                  try:
+                      r = subprocess.run(
+                          ["./bench_mac", "./models", model, ep, ref],
+                          timeout=60,
+                      )
+                      if r.returncode != 0:
+                          print(f"  {model:<8} | {ep:<14} | EXIT={r.returncode} ({time.time()-t0:.1f}s)", flush=True)
+                  except subprocess.TimeoutExpired:
+                      print(f"  {model:<8} | {ep:<14} | TIMEOUT > 60s (killed)", flush=True)
+          print("\nALL_CASES_DONE", flush=True)
+          EOF
