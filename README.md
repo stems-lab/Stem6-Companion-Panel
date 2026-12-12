@@ -12,9 +12,10 @@
 
 ---
 
-## 下载与版本选择（推荐直接去 Releases 下载成品）
+## 下载与版本选择（推荐直接下载成品）
 
-前往本仓库右侧 **[Releases](https://github.com/stems-lab/Stem6-Companion-Panel/releases)** 页面，按需求下载对应 `.zip` 压缩包，解压后直接双击 `伴唱分轨.exe` 即可运行：
+- **国内网盘直下（含全部 3 个版本，免翻墙）**：[百度网盘下载](https://pan.baidu.com/s/14r8FuRhybyj3sFQoBtYq3g?pwd=qtng)（提取码：`qtng`）
+- **GitHub 官方源**：前往本仓库右侧 **[Releases](https://github.com/stems-lab/Stem6-Companion-Panel/releases)** 页面下载对应 `.zip` 压缩包，解压后直接双击 `伴唱分轨.exe` 即可运行：
 
 | 发布版本 | 压缩包内容与体积 | 内置模式 | 实测延迟 (RTX 3060) | 推荐人群 |
 | :--- | :---: | :--- | :---: | :--- |
