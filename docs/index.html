@@ -1,0 +1,1172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>伴唱分轨 Stem6 — 免费开源实时人声 / 伴奏 / 6轨分离工具</title>
+  <meta name="description" content="纯 C++17 + DirectML GPU 实时人声、伴奏、6轨乐器分离悬浮面板。零 Python、解压即用、0.6 秒超低延迟，支持网易云、QQ音乐、汽水音乐等。" />
+  <style>
+    :root {
+      --bg: #080b12;
+      --bg-soft: #0f1420;
+      --card: rgba(20, 26, 40, 0.78);
+      --card-solid: #141a28;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f3f6fc;
+      --text-muted: #98a4be;
+      --text-dim: #667391;
+      --blue: #3b82f6;
+      --blue-glow: rgba(59, 130, 246, 0.35);
+      --purple: #a855f7;
+      --purple-glow: rgba(168, 85, 247, 0.35);
+      --orange: #f97316;
+      --orange-glow: rgba(249, 115, 22, 0.35);
+      --green: #22c55e;
+      --red: #ef4444;
+      --radius: 18px;
+      --max-w: 1120px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: 'Segoe UI Variable', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      overflow-x: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Ambient background glows */
+    .bg-orbs {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+      overflow: hidden;
+    }
+    .bg-orbs::before, .bg-orbs::after {
+      content: "";
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(120px);
+      opacity: 0.24;
+    }
+    .bg-orbs::before {
+      width: 560px; height: 560px;
+      top: -180px; left: -120px;
+      background: radial-gradient(circle, var(--blue), transparent 70%);
+    }
+    .bg-orbs::after {
+      width: 620px; height: 620px;
+      top: 120px; right: -180px;
+      background: radial-gradient(circle, var(--purple), transparent 70%);
+    }
+
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: var(--max-w); margin: 0 auto; padding: 0 22px; }
+
+    /* Top Nav */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: rgba(8, 11, 18, 0.72);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      height: 64px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.2px;
+    }
+    .brand-icon {
+      width: 32px; height: 32px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--blue), var(--purple));
+      display: grid;
+      place-items: center;
+      box-shadow: 0 4px 18px var(--blue-glow);
+    }
+    .brand-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.16);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.3);
+    }
+    nav { display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--text-muted); }
+    nav a:hover { color: var(--text); }
+    .nav-cta {
+      padding: 7px 15px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, var(--blue), #6366f1);
+      color: #fff !important;
+      font-weight: 600;
+      font-size: 13px;
+      box-shadow: 0 4px 16px var(--blue-glow);
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    .nav-cta:hover { transform: translateY(-1px); filter: brightness(1.08); }
+
+    /* Hero */
+    .hero {
+      padding: 64px 0 56px;
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 44px;
+      align-items: center;
+    }
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .pill {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+    }
+    .pill.accent {
+      background: rgba(34, 197, 94, 0.12);
+      border-color: rgba(34, 197, 94, 0.3);
+      color: #86efac;
+    }
+    h1 {
+      font-size: clamp(32px, 4.4vw, 48px);
+      line-height: 1.18;
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      margin-bottom: 18px;
+    }
+    .grad-text {
+      background: linear-gradient(115deg, #60a5fa 0%, #c084fc 55%, #fb923c 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-desc {
+      font-size: 16px;
+      color: var(--text-muted);
+      margin-bottom: 26px;
+      max-width: 540px;
+    }
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 15px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:active { transform: translateY(0); }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--blue), #6366f1);
+      color: #fff;
+      box-shadow: 0 8px 28px var(--blue-glow);
+    }
+    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 12px 34px rgba(59, 130, 246, 0.48); }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.1); transform: translateY(-1px); }
+
+    .hero-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      max-width: 520px;
+    }
+    .metric {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .metric strong {
+      display: block;
+      font-size: 19px;
+      font-weight: 800;
+      font-variant-numeric: tabular-nums;
+      color: #fff;
+    }
+    .metric span { font-size: 12px; color: var(--text-muted); }
+
+    /* Interactive Native Panel Simulator */
+    .demo-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .demo-caption {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .dot-live {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 10px var(--green);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .sim-panel {
+      width: 100%;
+      max-width: 400px;
+      background: linear-gradient(180deg, rgba(24, 30, 46, 0.94), rgba(15, 19, 30, 0.96));
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 20px;
+      padding: 16px 18px;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      user-select: none;
+    }
+    .sim-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .sim-title-group { display: flex; align-items: center; gap: 8px; }
+    .sim-app-btn {
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #cbd5e1;
+    }
+    .sim-mode-btn {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: none;
+      color: #fff;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.2s ease, background 0.2s ease;
+    }
+    .sim-mode-btn:hover { transform: scale(1.04); }
+    .sim-mode-fast { background: var(--blue); box-shadow: 0 0 16px var(--blue-glow); }
+    .sim-mode-hq   { background: var(--purple); box-shadow: 0 0 16px var(--purple-glow); }
+    .sim-mode-6s   { background: var(--orange); box-shadow: 0 0 16px var(--orange-glow); }
+
+    .sim-slider-box {
+      background: rgba(0, 0, 0, 0.25);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-radius: 13px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .sim-slider-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+    .sim-slider-labels strong { color: #fff; font-weight: 700; }
+    .sim-range {
+      width: 100%;
+      accent-color: #60a5fa;
+      cursor: pointer;
+      height: 6px;
+    }
+    .sim-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .sim-run-btn {
+      flex: 1;
+      padding: 9px 12px;
+      border-radius: 11px;
+      border: none;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      color: #fff;
+      background: linear-gradient(135deg, #16a34a, #22c55e);
+      box-shadow: 0 6px 18px rgba(34, 197, 94, 0.28);
+      transition: filter 0.15s ease;
+    }
+    .sim-run-btn.running {
+      background: linear-gradient(135deg, #dc2626, #ef4444);
+      box-shadow: 0 6px 18px rgba(239, 68, 68, 0.28);
+    }
+    .sim-fader-toggle {
+      padding: 9px 12px;
+      border-radius: 11px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.06);
+      color: #e2e8f0;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sim-fader-toggle:disabled { opacity: 0.4; cursor: not-allowed; }
+    .sim-status {
+      margin-top: 10px;
+      font-size: 11px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* 6-stem fader drawer inside simulator */
+    .sim-drawer {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sim-drawer.open { display: flex; }
+    .stem-row {
+      display: grid;
+      grid-template-columns: 42px 1fr 24px 24px 36px;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+    }
+    .stem-name { color: #dbeafe; font-weight: 600; }
+    .stem-row input[type="range"] { width: 100%; accent-color: var(--orange); cursor: pointer; }
+    .ms-btn {
+      width: 24px; height: 22px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.05);
+      color: #94a3b8;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .ms-btn.m-on { background: rgba(239, 68, 68, 0.26); border-color: var(--red); color: #fca5a5; }
+    .ms-btn.s-on { background: rgba(245, 158, 11, 0.28); border-color: #f59e0b; color: #fde68a; }
+    .stem-pct { text-align: right; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+
+    /* Sections */
+    section { padding: 54px 0; }
+    .sec-head {
+      text-align: center;
+      max-width: 680px;
+      margin: 0 auto 36px;
+    }
+    .sec-tag {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: #93c5fd;
+      margin-bottom: 8px;
+    }
+    .sec-head h2 { font-size: clamp(24px, 3vw, 34px); font-weight: 800; margin-bottom: 10px; }
+    .sec-head p { color: var(--text-muted); font-size: 15px; }
+
+    /* Download Cards */
+    .cards-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+      align-items: stretch;
+    }
+    .dl-card {
+      position: relative;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 22px;
+      display: flex;
+      flex-direction: column;
+      backdrop-filter: blur(12px);
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+    .dl-card:hover { transform: translateY(-4px); border-color: var(--border-strong); }
+    .dl-card.featured {
+      border-color: rgba(59, 130, 246, 0.55);
+      box-shadow: 0 18px 50px rgba(59, 130, 246, 0.16);
+      background: linear-gradient(180deg, rgba(30, 42, 72, 0.85), rgba(18, 24, 38, 0.88));
+    }
+    .card-ribbon {
+      position: absolute;
+      top: -11px;
+      right: 18px;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      color: #fff;
+    }
+    .ribbon-blue { background: linear-gradient(135deg, var(--blue), #6366f1); }
+    .ribbon-purple { background: linear-gradient(135deg, #9333ea, var(--purple)); }
+    .ribbon-green { background: linear-gradient(135deg, #059669, #10b981); }
+
+    .dl-title { font-size: 20px; font-weight: 800; margin-bottom: 4px; }
+    .dl-sub { font-size: 13px; color: var(--text-muted); margin-bottom: 16px; }
+    .dl-size-row {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .dl-size { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .dl-size-note { font-size: 12px; color: var(--text-muted); }
+
+    .mode-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+    .mtag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+    }
+    .mtag-b { background: rgba(59, 130, 246, 0.16); color: #93c5fd; }
+    .mtag-p { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
+    .mtag-o { background: rgba(249, 115, 22, 0.18); color: #fdba74; }
+
+    .dl-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 13.5px;
+      color: #cbd5e1;
+      margin-bottom: 22px;
+      flex: 1;
+    }
+    .dl-list li::before {
+      content: "✓";
+      color: var(--green);
+      font-weight: 800;
+      margin-right: 8px;
+    }
+
+    .dl-btns { display: flex; flex-direction: column; gap: 8px; }
+    .dl-btn-main {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 11px;
+      font-size: 14px;
+      font-weight: 700;
+      text-align: center;
+      color: #fff;
+      background: linear-gradient(135deg, var(--blue), #6366f1);
+      transition: filter 0.15s ease, transform 0.12s ease;
+    }
+    .dl-btn-main:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .dl-card.purple-theme .dl-btn-main { background: linear-gradient(135deg, #7c3aed, var(--purple)); }
+    .dl-card.green-theme .dl-btn-main  { background: linear-gradient(135deg, #0d9488, #10b981); }
+
+    .dl-btn-sub {
+      width: 100%;
+      padding: 8px 12px;
+      border-radius: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      text-align: center;
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+    }
+    .dl-btn-sub:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+
+    .code-badge {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(34, 197, 94, 0.1);
+      border: 1px dashed rgba(34, 197, 94, 0.35);
+      color: #bbf7d0;
+    }
+    .copy-code-btn {
+      border: none;
+      background: rgba(34, 197, 94, 0.22);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    /* Notice Banner */
+    .notice-bar {
+      margin-top: 22px;
+      padding: 14px 18px;
+      border-radius: 14px;
+      background: rgba(245, 158, 11, 0.09);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      font-size: 13.5px;
+      color: #fde68a;
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    /* 3-Step Guide */
+    .steps-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .step-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+    }
+    .step-num {
+      width: 34px; height: 34px;
+      border-radius: 10px;
+      background: rgba(59, 130, 246, 0.18);
+      border: 1px solid rgba(59, 130, 246, 0.36);
+      color: #93c5fd;
+      font-weight: 800;
+      font-size: 15px;
+      display: grid;
+      place-items: center;
+      margin-bottom: 14px;
+    }
+    .step-card h3 { font-size: 17px; margin-bottom: 8px; }
+    .step-card p { font-size: 13.5px; color: var(--text-muted); }
+    .step-card .hl { color: #fef08a; font-weight: 600; }
+    .step-link {
+      display: inline-block;
+      margin-top: 10px;
+      font-size: 13px;
+      color: #60a5fa;
+      font-weight: 600;
+    }
+    .step-link:hover { text-decoration: underline; }
+
+    /* Supported Apps strip */
+    .apps-strip {
+      margin-top: 20px;
+      padding: 16px 20px;
+      border-radius: 14px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13.5px;
+    }
+    .app-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .app-chip {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+      color: #e2e8f0;
+    }
+
+    /* FAQ Accordion */
+    .faq-list {
+      max-width: 820px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    details.faq-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 20px;
+      transition: border-color 0.15s ease;
+    }
+    details.faq-item[open] { border-color: rgba(59, 130, 246, 0.45); }
+    details.faq-item summary {
+      font-weight: 700;
+      font-size: 15px;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    details.faq-item summary::after {
+      content: "+";
+      font-size: 20px;
+      font-weight: 400;
+      color: var(--text-muted);
+      transition: transform 0.18s ease;
+    }
+    details.faq-item[open] summary::after { transform: rotate(45deg); color: #93c5fd; }
+    .faq-body {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      font-size: 14px;
+      color: var(--text-muted);
+    }
+    .faq-body strong { color: #fff; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 36px 0 48px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--text-dim);
+    }
+    footer a { color: #93c5fd; }
+    footer a:hover { text-decoration: underline; }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 18px;
+      margin-bottom: 12px;
+    }
+
+    /* Responsive */
+    @media (max-width: 920px) {
+      .hero { grid-template-columns: 1fr; padding-top: 38px; gap: 32px; }
+      .cards-3, .steps-3 { grid-template-columns: 1fr; }
+      nav .hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bg-orbs" aria-hidden="true"></div>
+
+  <header>
+    <div class="container nav-inner">
+      <a class="brand" href="#">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round">
+            <line x1="4" y1="14" x2="4" y2="10"/>
+            <line x1="9" y1="19" x2="9" y2="5"/>
+            <line x1="14" y1="16" x2="14" y2="8"/>
+            <line x1="19" y1="20" x2="19" y2="4"/>
+          </svg>
+        </span>
+        <span>伴唱分轨 Stem6</span>
+        <span class="brand-badge">v1.0.0 免费开源</span>
+      </a>
+      <nav>
+        <a class="hide-sm" href="#download">版本下载</a>
+        <a class="hide-sm" href="#guide">3步上手</a>
+        <a class="hide-sm" href="#faq">常见问题</a>
+        <a class="hide-sm" href="https://github.com/stems-lab/Stem6-Companion-Panel" target="_blank" rel="noopener">GitHub 源码</a>
+        <a class="nav-cta" href="#download">立即下载</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div>
+        <div class="pill-row">
+          <span class="pill accent">✓ 完全免费 · 零广告 · 源码公开</span>
+          <span class="pill">纯 C++17 原生 · 解压即用</span>
+          <span class="pill">Windows 10 / 11</span>
+        </div>
+        <h1>边听歌边实时拆出<br><span class="grad-text">纯人声 · 纯伴奏 · 6 轨乐器</span></h1>
+        <p class="hero-desc">
+          专为练歌、消音伴唱、乐器扒谱打造的轻量级悬浮面板。无需安装 Python 或任何运行库，下载解压双击即用，支持网易云、QQ音乐、汽水音乐等主流播放器实时监听。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#download">↓ 选择版本免费下载</a>
+          <a class="btn btn-ghost" href="#guide">3 步新手教程</a>
+        </div>
+        <div class="hero-metrics">
+          <div class="metric">
+            <strong>0.60 秒</strong>
+            <span>2 轨极速实测延迟</span>
+          </div>
+          <div class="metric">
+            <strong>~35 MB</strong>
+            <span>待机内存占用</span>
+          </div>
+          <div class="metric">
+            <strong>47 MB 起</strong>
+            <span>绿色便携零安装</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Interactive Panel Demo -->
+      <div class="demo-wrap">
+        <div class="demo-caption">
+          <span class="dot-live"></span>
+          <span>下方为真实面板交互演示，可直接点按钮 / 拖滑块体验</span>
+        </div>
+        <div class="sim-panel" id="simPanel">
+          <div class="sim-top">
+            <div class="sim-title-group">
+              <strong style="font-size:14px;">伴唱分轨</strong>
+              <span class="sim-app-btn" id="simAppBtn" title="支持自动吸附音乐软件窗口">自动 · 汽水音乐</span>
+            </div>
+            <button type="button" class="sim-mode-btn sim-mode-fast" id="simModeBtn" title="点击切换分离模式">2轨极速</button>
+          </div>
+
+          <div class="sim-slider-box">
+            <div class="sim-slider-labels">
+              <span>纯人声</span>
+              <strong id="simMixLabel">原唱（无损直通）</strong>
+              <span>纯伴奏</span>
+            </div>
+            <input type="range" min="0" max="100" value="50" class="sim-range" id="simMixRange" aria-label="人声与伴奏比例" />
+          </div>
+
+          <div class="sim-bottom">
+            <button type="button" class="sim-run-btn" id="simRunBtn">▶ 启动分离</button>
+            <button type="button" class="sim-fader-toggle" id="simFaderBtn" disabled>推子 ▾</button>
+          </div>
+
+          <div class="sim-status">
+            <span id="simStatusText">就绪 · 点击顶部彩色按钮可切换 3 种模式</span>
+            <span id="simLatText">延迟 ~0.60s</span>
+          </div>
+
+          <div class="sim-drawer" id="simDrawer"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download Editions -->
+    <section id="download">
+      <div class="sec-head">
+        <span class="sec-tag">Download</span>
+        <h2>按需选择适合你的版本（三选一即可）</h2>
+        <p>所有版本均已内置完整 DirectML GPU 加速与运行库 DLL，不挑显卡（NVIDIA / AMD / Intel 核显均可加速）。</p>
+      </div>
+
+      <div class="cards-3" id="downloadCards">
+        <!-- Rendered dynamically from SITE_CONFIG below -->
+      </div>
+
+      <div class="notice-bar">
+        <span>⚠️</span>
+        <div>
+          <strong>下载后必看：</strong>请务必先<strong>右键压缩包 → 解压到文件夹</strong>，再进入文件夹双击 <code>伴唱分轨.exe</code>（切勿直接在压缩软件预览窗口内双击）。首次运行如遇 Windows 蓝框拦截，点<strong>「更多信息」→「仍要运行」</strong>即可。
+        </div>
+      </div>
+    </section>
+
+    <!-- 3-Step Guide -->
+    <section id="guide">
+      <div class="sec-head">
+        <span class="sec-tag">Quick Start</span>
+        <h2>小白 3 步快速上手（免重启电脑）</h2>
+        <p>整个配置过程不到 2 分钟，配置一次后以后直接双击软件就能用。</p>
+      </div>
+
+      <div class="steps-3">
+        <div class="step-card">
+          <div class="step-num">1</div>
+          <h3>安装虚拟声卡 VB-CABLE</h3>
+          <p>
+            前往官网下载免费虚拟声卡，右键管理员运行 <code>VBCABLE_Setup_x64.exe</code> 安装。<br>
+            装完<span class="hl">不需要重启电脑</span>，直接双击本软件目录里的 <code>重启音频服务（免重启电脑）.bat</code> 即可立刻生效。
+          </p>
+          <a class="step-link" id="vbcableLink" href="https://vb-audio.com/Cable/" target="_blank" rel="noopener">前往 VB-CABLE 官网下载 →</a>
+        </div>
+
+        <div class="step-card">
+          <div class="step-num">2</div>
+          <h3>把音乐软件输出改为 CABLE Input</h3>
+          <p>
+            打开你的音乐软件（如网易云 / QQ音乐 / 汽水音乐），在「设置 → 音频输出设备」选择 <strong>CABLE Input (VB-Audio Virtual Cable)</strong>。<br>
+            <span class="hl">注意：Windows 系统默认扬声器必须保持为你戴的耳机，不要改成 CABLE Input！</span>
+          </p>
+        </div>
+
+        <div class="step-card">
+          <div class="step-num">3</div>
+          <h3>双击软件，实时拖动滑块</h3>
+          <p>
+            解压压缩包后双击 <code>伴唱分轨.exe</code>，点绿色<strong>「▶ 启动分离」</strong>即可听到实时分离后的声音。<br>
+            拖动滑块切换纯人声 / 原唱 / 纯伴奏；切到「6轨精细」可展开人声、钢琴、吉他、鼓、贝斯、其他 6 路独立推子（<code>M</code>=静音，<code>S</code>=独奏）。
+          </p>
+        </div>
+      </div>
+
+      <div class="apps-strip">
+        <strong>默认适配自动吸附的音乐软件：</strong>
+        <div class="app-chips">
+          <span class="app-chip">网易云音乐</span>
+          <span class="app-chip">QQ音乐</span>
+          <span class="app-chip">汽水音乐</span>
+          <span class="app-chip">酷狗音乐</span>
+          <span class="app-chip">酷我音乐</span>
+          <span class="app-chip">咪咕音乐</span>
+          <span class="app-chip">+ 支持自定义任意 .exe</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq">
+      <div class="sec-head">
+        <span class="sec-tag">FAQ</span>
+        <h2>常见问题与避坑指南</h2>
+        <p>遇到启动报错或没声音？99% 的情况在这里 10 秒就能解决。</p>
+      </div>
+
+      <div class="faq-list">
+        <details class="faq-item" open>
+          <summary>首次双击提示“Windows 已保护你的电脑”蓝框，是病毒吗？</summary>
+          <div class="faq-body">
+            <strong>不是病毒。</strong>个人免费开源软件未购买商业代码签名证书（年费数千元），Windows SmartScreen 对所有未签名新程序都会默认弹出提醒。点击蓝框中的 <strong>「更多信息」→「仍要运行」</strong> 即可。本项目全部 C++ 源代码已在 <a href="https://github.com/stems-lab/Stem6-Companion-Panel" target="_blank" rel="noopener" style="color:#93c5fd;">GitHub 公开</a>，欢迎随时审查或自行编译。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>点了「启动分离」但耳机里听不到声音怎么办？</summary>
+          <div class="faq-body">
+            请按顺序检查两点：<br>
+            1. <strong>Windows 右下角喇叭</strong>（系统默认播放设备）必须是你<strong>正在戴的耳机/音箱</strong>，不能设成 <code>CABLE Input</code>；<br>
+            2. 只有在<strong>音乐软件自己的设置里</strong>，把输出设备选为 <code>CABLE Input</code>。如果刚装完虚拟声卡，记得运行一次目录里的 <code>重启音频服务（免重启电脑）.bat</code>。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>为什么点开软件直接闪退或提示找不到 onnxruntime.dll / 模型文件？</summary>
+          <div class="faq-body">
+            大概率是<strong>没有先解压压缩包</strong>，直接在压缩软件预览界面里双击了 <code>伴唱分轨.exe</code>。请右键压缩包选择「解压到当前文件夹」，确保 <code>伴唱分轨.exe</code> 与同目录的 <code>models</code> 文件夹和各类 <code>.dll</code> 文件在一起后再双击运行。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>三个版本该选哪一个？我的电脑配置够不够用？</summary>
+          <div class="faq-body">
+            支持 <strong>Windows 10 / 11 (64位)</strong> 且带 DirectX 12 显卡的电脑均可硬件加速。<br>
+            • <strong>绝大多数人推荐「版本 1：轻量全能版（96 MB）」</strong>，既有 0.6s 极速和双遍去噪高质 2 轨，又有 6 轨乐器分离；<br>
+            • 如果电脑独显较好（建议 4GB 以上显存）且非常在意<strong>纯人声极致纯净度</strong>，选<strong>「版本 2：顶级人声全能版（501 MB）」</strong>；<br>
+            • 如果只需要人声/伴奏，选<strong>「版本 3：极致轻量纯 2 轨版（47 MB）」</strong>。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>不想用了怎么卸载？会有后台残留吗？</summary>
+          <div class="faq-body">
+            本软件为纯绿色便携版，<strong>不写系统注册表、无开机自启、无后台驻留</strong>。不想用时直接删除整个文件夹即可彻底卸载干净。
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-links">
+        <a href="https://github.com/stems-lab/Stem6-Companion-Panel" target="_blank" rel="noopener">GitHub 开源仓库</a>
+        <a href="https://github.com/stems-lab/Stem6-Companion-Panel/releases" target="_blank" rel="noopener">全部历史版本 (Releases)</a>
+        <a href="https://github.com/stems-lab/Stem6-Companion-Panel/issues" target="_blank" rel="noopener">问题反馈 (Issues)</a>
+      </div>
+      <p>MIT Open Source License · Copyright © 2026 stems-lab</p>
+      <p style="margin-top:6px;">致谢开源项目：ONNX Runtime · DirectML · HTDemucs · UVR MDX · Mel-Band Roformer · miniaudio · pocketfft</p>
+    </div>
+  </footer>
+
+  <script>
+    /* =====================================================================
+     *  【下载链接集中配置区】
+     *  以后上传到 123云盘 / 夸克 / 蓝奏云 / 百度网盘 后，
+     *  只需把网盘分享链接填进对应版本的 panUrl（和可选提取码 panCode），
+     *  页面就会自动把「国内网盘高速下载」设为首选主按钮！
+     * ===================================================================== */
+    const SITE_CONFIG = {
+      version: "v1.0.0",
+      // 可选：如果你在网盘里也放了 VB-CABLE 安装包，把链接填这里替代官网
+      vbcableUrl: "https://vb-audio.com/Cable/",
+      editions: [
+        {
+          id: "e1",
+          featured: true,
+          theme: "blue-theme",
+          ribbon: "大多数人推荐",
+          ribbonClass: "ribbon-blue",
+          title: "版本 1：轻量全能版",
+          subtitle: "日常听歌 + 练歌伴唱 + 6 轨扒谱全能首选",
+          size: "95.7 MB",
+          sizeNote: "压缩包 · 解压约 127 MB",
+          tags: [
+            { text: "2轨极速 0.6s", cls: "mtag-b" },
+            { text: "2轨高质 1.2s", cls: "mtag-p" },
+            { text: "6轨精细 0.9s", cls: "mtag-o" }
+          ],
+          features: [
+            "Voc_FT 极速单遍 + 双遍去噪高质模式",
+            "HTDemucs-6s 独立调节人声/钢琴/吉他/鼓/贝斯/其他",
+            "不到 100 MB，兼顾速度、清晰度与小体积"
+          ],
+          // 填上网盘链接示例: panUrl: "https://www.123pan.com/s/xxxx", panName: "123云盘高速下载", panCode: ""
+          panUrl: "",
+          panName: "国内网盘高速下载",
+          panCode: "",
+          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.0.0/Stem6-Companion-v1.0.0-Edition1-LightAllInOne.zip"
+        },
+        {
+          id: "e2",
+          featured: false,
+          theme: "purple-theme",
+          ribbon: "纯人声天花板",
+          ribbonClass: "ribbon-purple",
+          title: "版本 2：顶级人声全能版",
+          subtitle: "内置原版 MelBand Roformer，极致纯净度",
+          size: "500.8 MB",
+          sizeNote: "压缩包 · 解压约 579 MB",
+          tags: [
+            { text: "2轨极速 0.6s", cls: "mtag-b" },
+            { text: "2轨顶级 1.8s", cls: "mtag-p" },
+            { text: "6轨精细 0.9s", cls: "mtag-o" }
+          ],
+          features: [
+            "搭载原版 MelBand Roformer 人声模型",
+            "纯人声伴奏残留极低，听感通透干净",
+            "完整保留 2 轨极速与 6 轨乐器分轨"
+          ],
+          panUrl: "",
+          panName: "国内网盘高速下载",
+          panCode: "",
+          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.0.0/Stem6-Companion-v1.0.0-Edition2-RoformerPro.zip"
+        },
+        {
+          id: "e3",
+          featured: false,
+          theme: "green-theme",
+          ribbon: "极致小巧",
+          ribbonClass: "ribbon-green",
+          title: "版本 3：极致轻量纯 2 轨版",
+          subtitle: "只要人声与伴奏，追求最小体积与简洁界面",
+          size: "46.9 MB",
+          sizeNote: "压缩包 · 解压约 72 MB",
+          tags: [
+            { text: "2轨极速 0.6s", cls: "mtag-b" },
+            { text: "2轨高质 1.2s", cls: "mtag-p" }
+          ],
+          features: [
+            "仅保留 2 轨极速与双遍去噪高质模式",
+            "界面自动精简隐藏 6 轨与推子栏",
+            "仅 46.9 MB，微信 / QQ 群随手直传"
+          ],
+          panUrl: "",
+          panName: "国内网盘高速下载",
+          panCode: "",
+          githubUrl: "https://github.com/stems-lab/Stem6-Companion-Panel/releases/download/v1.0.0/Stem6-Companion-v1.0.0-Edition3-UltraLight2Stem.zip"
+        }
+      ]
+    };
+
+    // 1. Render Download Cards
+    (function renderDownloads() {
+      const vb = document.getElementById("vbcableLink");
+      if (vb && SITE_CONFIG.vbcableUrl) vb.href = SITE_CONFIG.vbcableUrl;
+
+      const wrap = document.getElementById("downloadCards");
+      wrap.innerHTML = SITE_CONFIG.editions.map((ed) => {
+        const hasPan = Boolean(ed.panUrl && ed.panUrl.trim());
+        const primaryHref = hasPan ? ed.panUrl : ed.githubUrl;
+        const primaryLabel = hasPan ? `↓ ${ed.panName}` : "↓ GitHub Releases 免费下载";
+        const secondaryHtml = hasPan
+          ? `<a class="dl-btn-sub" href="${ed.githubUrl}" target="_blank" rel="noopener">GitHub Releases 备用直链</a>`
+          : `<a class="dl-btn-sub" href="https://github.com/stems-lab/Stem6-Companion-Panel/releases" target="_blank" rel="noopener">查看发布说明与全部版本 →</a>`;
+        const codeHtml = (hasPan && ed.panCode)
+          ? `<div class="code-badge"><span>提取码：<strong>${ed.panCode}</strong></span><button type="button" class="copy-code-btn" data-code="${ed.panCode}">复制</button></div>`
+          : "";
+
+        return `
+          <article class="dl-card ${ed.theme} ${ed.featured ? "featured" : ""}">
+            <span class="card-ribbon ${ed.ribbonClass}">${ed.ribbon}</span>
+            <h3 class="dl-title">${ed.title}</h3>
+            <p class="dl-sub">${ed.subtitle}</p>
+            <div class="dl-size-row">
+              <span class="dl-size">${ed.size}</span>
+              <span class="dl-size-note">${ed.sizeNote}</span>
+            </div>
+            <div class="mode-tags">
+              ${ed.tags.map(t => `<span class="mtag ${t.cls}">${t.text}</span>`).join("")}
+            </div>
+            <ul class="dl-list">
+              ${ed.features.map(f => `<li>${f}</li>`).join("")}
+            </ul>
+            <div class="dl-btns">
+              <a class="dl-btn-main" href="${primaryHref}" target="_blank" rel="noopener">${primaryLabel}</a>
+              ${codeHtml}
+              ${secondaryHtml}
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      wrap.addEventListener("click", (e) => {
+        const btn = e.target.closest(".copy-code-btn");
+        if (!btn) return;
+        const code = btn.getAttribute("data-code");
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(code).then(() => {
+            btn.textContent = "已复制 ✓";
+            setTimeout(() => (btn.textContent = "复制"), 1600);
+          });
+        }
+      });
+    })();
+
+    // 2. Interactive Floating Panel Simulator
+    (function initSimulator() {
+      const modes = [
+        { name: "2轨极速", cls: "sim-mode-fast", lat: "延迟 ~0.60s", hasFader: false, desc: "Voc_FT 单遍 · 超低延迟" },
+        { name: "2轨顶级", cls: "sim-mode-hq",   lat: "延迟 ~1.82s", hasFader: false, desc: "MelBand Roformer · 极致纯净" },
+        { name: "6轨精细", cls: "sim-mode-6s",   lat: "延迟 ~0.88s", hasFader: true,  desc: "HTDemucs-6s · 6 轨独立混音" }
+      ];
+      const stems = [
+        { key: "vocals", name: "人声", val: 100, m: false, s: false },
+        { key: "piano",  name: "钢琴", val: 100, m: false, s: false },
+        { key: "guitar", name: "吉他", val: 100, m: false, s: false },
+        { key: "drums",  name: "鼓组", val: 100, m: false, s: false },
+        { key: "bass",   name: "贝斯", val: 100, m: false, s: false },
+        { key: "other",  name: "其他", val: 100, m: false, s: false }
+      ];
+
+      let modeIdx = 0;
+      let running = false;
+      let drawerOpen = false;
+
+      const modeBtn = document.getElementById("simModeBtn");
+      const mixRange = document.getElementById("simMixRange");
+      const mixLabel = document.getElementById("simMixLabel");
+      const runBtn = document.getElementById("simRunBtn");
+      const faderBtn = document.getElementById("simFaderBtn");
+      const statusText = document.getElementById("simStatusText");
+      const latText = document.getElementById("simLatText");
+      const drawer = document.getElementById("simDrawer");
+
+      function updateStatus() {
+        const m = modes[modeIdx];
+        modeBtn.textContent = m.name;
+        modeBtn.className = `sim-mode-btn ${m.cls}`;
+        latText.textContent = m.lat;
+        faderBtn.disabled = !m.hasFader;
+        if (!m.hasFader) drawerOpen = false;
+        drawer.classList.toggle("open", drawerOpen);
+        faderBtn.textContent = drawerOpen ? "推子 ▴" : "推子 ▾";
+        statusText.textContent = running ? `分离运行中 · ${m.desc}` : `就绪 · ${m.desc}`;
+      }
+
+      function renderDrawer() {
+        const anySolo = stems.some(st => st.s);
+        drawer.innerHTML = stems.map((st, idx) => {
+          const eff = (st.m || (anySolo && !st.s)) ? 0 : st.val;
+          return `
+            <div class="stem-row">
+              <span class="stem-name">${st.name}</span>
+              <input type="range" min="0" max="150" value="${st.val}" data-idx="${idx}" aria-label="${st.name}音量" />
+              <button type="button" class="ms-btn ${st.m ? "m-on" : ""}" data-act="m" data-idx="${idx}">M</button>
+              <button type="button" class="ms-btn ${st.s ? "s-on" : ""}" data-act="s" data-idx="${idx}">S</button>
+              <span class="stem-pct">${eff}%</span>
+            </div>
+          `;
+        }).join("");
+      }
+
+      modeBtn.addEventListener("click", () => {
+        modeIdx = (modeIdx + 1) % modes.length;
+        if (modes[modeIdx].hasFader) drawerOpen = true;
+        updateStatus();
+      });
+
+      mixRange.addEventListener("input", () => {
+        const v = Number(mixRange.value);
+        if (v === 0) mixLabel.textContent = "纯人声 (100% / 0%)";
+        else if (v === 100) mixLabel.textContent = "纯伴奏 (0% / 100%)";
+        else if (v >= 47 && v <= 53) mixLabel.textContent = "原唱（无损直通）";
+        else if (v < 50) mixLabel.textContent = `人声增强 (伴奏 ${v * 2}%)`;
+        else mixLabel.textContent = `人声减弱 (人声 ${(100 - v) * 2}%)`;
+      });
+
+      runBtn.addEventListener("click", () => {
+        running = !running;
+        runBtn.classList.toggle("running", running);
+        runBtn.textContent = running ? "■ 停止分离" : "▶ 启动分离";
+        updateStatus();
+      });
+
+      faderBtn.addEventListener("click", () => {
+        if (!modes[modeIdx].hasFader) return;
+        drawerOpen = !drawerOpen;
+        updateStatus();
+      });
+
+      drawer.addEventListener("input", (e) => {
+        const inp = e.target.closest('input[type="range"]');
+        if (!inp) return;
+        const i = Number(inp.dataset.idx);
+        stems[i].val = Number(inp.value);
+        const anySolo = stems.some(st => st.s);
+        const eff = (stems[i].m || (anySolo && !stems[i].s)) ? 0 : stems[i].val;
+        inp.parentElement.querySelector(".stem-pct").textContent = `${eff}%`;
+      });
+
+      drawer.addEventListener("click", (e) => {
+        const btn = e.target.closest(".ms-btn");
+        if (!btn) return;
+        const i = Number(btn.dataset.idx);
+        const act = btn.dataset.act;
+        if (act === "m") { stems[i].m = !stems[i].m; if (stems[i].m) stems[i].s = false; }
+        if (act === "s") { stems[i].s = !stems[i].s; if (stems[i].s) stems[i].m = false; }
+        renderDrawer();
+      });
+
+      renderDrawer();
+      updateStatus();
+    })();
+  </script>
+</body>
+</html>

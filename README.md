@@ -1,5 +1,7 @@
 # Stem6 Companion Panel（伴唱分轨悬浮面板）
 
+> **中文下载与新手引导页**：https://stems-lab.github.io/Stem6-Companion-Panel/ （适合发给不熟悉 GitHub 的普通用户，开启 GitHub Pages 后生效）
+
 一款基于 **纯 C++17 + Win32/GDI+ + ONNX Runtime DirectML (GPU)** 打造的 Windows 实时人声 / 伴奏 / 6 轨音频分离悬浮面板。
 
 - **零 Python、零 Qt、零运行库安装**：单可执行文件约 **1.17 MB**，待机内存仅 **~35 MB**，解压即用。
