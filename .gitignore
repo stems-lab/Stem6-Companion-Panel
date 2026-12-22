@@ -15,6 +15,7 @@ models/
 *.pt
 *.wav
 *.mp3
+!docs/demo/*.mp3
 *.flac
 *.zip
 *.7z

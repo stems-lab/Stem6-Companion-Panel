@@ -278,20 +278,117 @@
       border: 1px solid rgba(255, 255, 255, 0.12);
       color: #cbd5e1;
     }
-    .sim-mode-btn {
-      font-size: 12px;
+    .sim-mode-seg {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      gap: 2px;
+    }
+    .sim-seg-btn {
+      font-size: 11.5px;
       font-weight: 700;
-      padding: 4px 11px;
+      padding: 4px 10px;
       border-radius: 999px;
       border: none;
-      color: #fff;
+      background: transparent;
+      color: var(--text-muted);
       cursor: pointer;
-      transition: transform 0.12s ease, box-shadow 0.2s ease, background 0.2s ease;
+      transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
     }
-    .sim-mode-btn:hover { transform: scale(1.04); }
-    .sim-mode-fast { background: var(--blue); box-shadow: 0 0 16px var(--blue-glow); }
-    .sim-mode-hq   { background: var(--purple); box-shadow: 0 0 16px var(--purple-glow); }
-    .sim-mode-6s   { background: var(--orange); box-shadow: 0 0 16px var(--orange-glow); }
+    .sim-seg-btn.active-hq {
+      background: var(--purple);
+      color: #fff;
+      box-shadow: 0 0 14px var(--purple-glow);
+    }
+    .sim-seg-btn.active-6s {
+      background: var(--orange);
+      color: #fff;
+      box-shadow: 0 0 14px var(--orange-glow);
+    }
+    .sim-quick-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 9px;
+    }
+    .sim-quick-btn {
+      padding: 5px 6px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.04);
+      color: #cbd5e1;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .sim-quick-btn:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+    .sim-quick-btn.active {
+      background: rgba(59, 130, 246, 0.24);
+      border-color: rgba(96, 165, 250, 0.7);
+      color: #fff;
+    }
+    .sim-timeline-wrap {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sim-seek-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .sim-seek-bar {
+      flex: 1;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+      cursor: pointer;
+      overflow: hidden;
+      position: relative;
+    }
+    .sim-seek-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--blue), var(--purple));
+      transition: width 0.08s linear;
+    }
+    .sim-meter-bar {
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+    }
+    .sim-meter-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--green), var(--blue));
+    }
+    .sim-preset-row {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 5px;
+      margin-bottom: 4px;
+    }
+    .sim-pre-btn {
+      padding: 4px 2px;
+      border-radius: 6px;
+      border: 1px solid rgba(249, 115, 22, 0.3);
+      background: rgba(249, 115, 22, 0.12);
+      color: #fed7aa;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .sim-pre-btn:hover { background: rgba(249, 115, 22, 0.28); color: #fff; }
 
     .sim-slider-box {
       background: rgba(0, 0, 0, 0.25);
@@ -742,38 +839,59 @@
         </div>
       </div>
 
-      <!-- Interactive Panel Demo -->
+      <!-- Interactive Real-Audio Panel Demo -->
       <div class="demo-wrap">
         <div class="demo-caption">
           <span class="dot-live"></span>
-          <span>下方为真实面板交互演示，可直接点按钮 / 拖滑块体验</span>
+          <span>真实音频在线试听 · 点播放即可实时拖滑块听纯人声 / 伴奏 / 6 轨</span>
         </div>
         <div class="sim-panel" id="simPanel">
           <div class="sim-top">
             <div class="sim-title-group">
               <strong style="font-size:14px;">伴唱分轨</strong>
-              <span class="sim-app-btn" id="simAppBtn" title="支持自动吸附音乐软件窗口">自动 · 汽水音乐</span>
+              <span class="sim-app-btn" title="软件内置同款引擎实测产出">真机精分</span>
             </div>
-            <button type="button" class="sim-mode-btn sim-mode-fast" id="simModeBtn" title="点击切换分离模式">2轨极速</button>
+            <div class="sim-mode-seg" role="tablist" aria-label="试听模式切换">
+              <button type="button" class="sim-seg-btn active-hq" id="simTab2" data-mode="2stem">2轨顶级</button>
+              <button type="button" class="sim-seg-btn" id="simTab6" data-mode="6stem">6轨精细</button>
+            </div>
           </div>
 
           <div class="sim-slider-box">
             <div class="sim-slider-labels">
               <span>纯人声</span>
-              <strong id="simMixLabel">原唱（无损直通）</strong>
+              <strong id="simMixLabel">原唱（100% / 100%）</strong>
               <span>纯伴奏</span>
             </div>
             <input type="range" min="0" max="100" value="50" class="sim-range" id="simMixRange" aria-label="人声与伴奏比例" />
+            <div class="sim-quick-row">
+              <button type="button" class="sim-quick-btn" data-mix="0">只听纯人声</button>
+              <button type="button" class="sim-quick-btn active" data-mix="50">原唱对比</button>
+              <button type="button" class="sim-quick-btn" data-mix="100">消音纯伴奏</button>
+            </div>
           </div>
 
           <div class="sim-bottom">
-            <button type="button" class="sim-run-btn" id="simRunBtn">▶ 启动分离</button>
+            <button type="button" class="sim-run-btn" id="simRunBtn">▶ 试听分轨效果</button>
             <button type="button" class="sim-fader-toggle" id="simFaderBtn" disabled>推子 ▾</button>
           </div>
 
+          <div class="sim-timeline-wrap">
+            <div class="sim-seek-row">
+              <span id="simTimeCur">00:00</span>
+              <div class="sim-seek-bar" id="simSeekBar" title="点击进度条跳转">
+                <div class="sim-seek-fill" id="simSeekFill"></div>
+              </div>
+              <span id="simTimeDur">00:22</span>
+            </div>
+            <div class="sim-meter-bar" aria-hidden="true">
+              <div class="sim-meter-fill" id="simMeterFill"></div>
+            </div>
+          </div>
+
           <div class="sim-status">
-            <span id="simStatusText">就绪 · 点击顶部彩色按钮可切换 3 种模式</span>
-            <span id="simLatText">延迟 ~0.60s</span>
+            <span id="simStatusText">就绪 · MelBand Roformer 真实精分试听</span>
+            <span id="simLatText">按需加载 ~0.5MB</span>
           </div>
 
           <div class="sim-drawer" id="simDrawer"></div>
@@ -1060,13 +1178,23 @@
       });
     })();
 
-    // 2. Interactive Floating Panel Simulator
-    (function initSimulator() {
-      const modes = [
-        { name: "2轨极速", cls: "sim-mode-fast", lat: "延迟 ~0.60s", hasFader: false, desc: "Voc_FT 单遍 · 超低延迟" },
-        { name: "2轨顶级", cls: "sim-mode-hq",   lat: "延迟 ~1.82s", hasFader: false, desc: "MelBand Roformer · 极致纯净" },
-        { name: "6轨精细", cls: "sim-mode-6s",   lat: "延迟 ~0.88s", hasFader: true,  desc: "HTDemucs-6s · 6 轨独立混音" }
-      ];
+    // 2. Real Synchronized Multi-Track Web Audio Demo (2-Stem Roformer + 6-Stem HTDemucs-6s)
+    (function initAudioDemo() {
+      const TRACK_URLS = {
+        "2stem": [
+          { key: "vocals", url: "demo/2stem_vocals.mp3" },
+          { key: "inst",   url: "demo/2stem_inst.mp3" }
+        ],
+        "6stem": [
+          { key: "vocals", url: "demo/6stem_vocals.mp3" },
+          { key: "piano",  url: "demo/6stem_piano.mp3" },
+          { key: "guitar", url: "demo/6stem_guitar.mp3" },
+          { key: "drums",  url: "demo/6stem_drums.mp3" },
+          { key: "bass",   url: "demo/6stem_bass.mp3" },
+          { key: "other",  url: "demo/6stem_other.mp3" }
+        ]
+      };
+
       const stems = [
         { key: "vocals", name: "人声", val: 100, m: false, s: false },
         { key: "piano",  name: "钢琴", val: 100, m: false, s: false },
@@ -1076,34 +1204,266 @@
         { key: "other",  name: "其他", val: 100, m: false, s: false }
       ];
 
-      let modeIdx = 0;
-      let running = false;
-      let drawerOpen = false;
+      const presets6 = [
+        { name: "重置",   vals: [100, 100, 100, 100, 100, 100], mix: 50  },
+        { name: "纯伴奏", vals: [  0, 100, 100, 100, 100, 100], mix: 100 },
+        { name: "纯人声", vals: [100,   0,   0,   0,   0,   0], mix: 0   },
+        { name: "去鼓贝", vals: [100, 100, 100,   0,   0, 100], mix: 50  },
+        { name: "钢琴吉他", vals: [  0, 120, 120,   0,   0,   0], mix: 100 }
+      ];
 
-      const modeBtn = document.getElementById("simModeBtn");
+      let mode = "2stem"; // "2stem" | "6stem"
+      let drawerOpen = false;
+      let mixVal = 50; // 0=pure vocals, 50=orig, 100=pure inst
+
+      // Web Audio state
+      let ctx = null;
+      let masterComp = null;
+      let analyser = null;
+      let analyserBuf = null;
+      const cache = { "2stem": null, "6stem": null };
+      let loadingMode = null;
+      let playing = false;
+      let activeSources = [];
+      let activeGains = {};
+      let startCtxTime = 0;
+      let pausedOffset = 0;
+      let durationSec = 22.6;
+      let rafId = 0;
+
+      const tab2 = document.getElementById("simTab2");
+      const tab6 = document.getElementById("simTab6");
       const mixRange = document.getElementById("simMixRange");
       const mixLabel = document.getElementById("simMixLabel");
+      const quickBtns = Array.from(document.querySelectorAll(".sim-quick-btn"));
       const runBtn = document.getElementById("simRunBtn");
       const faderBtn = document.getElementById("simFaderBtn");
+      const seekBar = document.getElementById("simSeekBar");
+      const seekFill = document.getElementById("simSeekFill");
+      const meterFill = document.getElementById("simMeterFill");
+      const timeCur = document.getElementById("simTimeCur");
+      const timeDur = document.getElementById("simTimeDur");
       const statusText = document.getElementById("simStatusText");
       const latText = document.getElementById("simLatText");
       const drawer = document.getElementById("simDrawer");
 
-      function updateStatus() {
-        const m = modes[modeIdx];
-        modeBtn.textContent = m.name;
-        modeBtn.className = `sim-mode-btn ${m.cls}`;
-        latText.textContent = m.lat;
-        faderBtn.disabled = !m.hasFader;
-        if (!m.hasFader) drawerOpen = false;
+      function fmtTime(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+      }
+
+      function ensureAudioCtx() {
+        if (!ctx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          ctx = new AC();
+          masterComp = ctx.createDynamicsCompressor();
+          masterComp.threshold.value = -2.0;
+          masterComp.knee.value = 6.0;
+          masterComp.ratio.value = 6.0;
+          masterComp.attack.value = 0.003;
+          masterComp.release.value = 0.1;
+
+          analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyserBuf = new Uint8Array(analyser.fftSize);
+
+          masterComp.connect(analyser);
+          analyser.connect(ctx.destination);
+        }
+        if (ctx.state === "suspended") return ctx.resume();
+        return Promise.resolve();
+      }
+
+      async function loadTrackSet(targetMode) {
+        if (cache[targetMode]) return cache[targetMode];
+        loadingMode = targetMode;
+        updateUiMeta();
+        const defs = TRACK_URLS[targetMode];
+        const decoded = {};
+        const buffers = await Promise.all(defs.map(async (d) => {
+          const resp = await fetch(d.url);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const arr = await resp.arrayBuffer();
+          return ctx.decodeAudioData(arr);
+        }));
+        defs.forEach((d, idx) => { decoded[d.key] = buffers[idx]; });
+        durationSec = buffers[0].duration || 22.6;
+        timeDur.textContent = fmtTime(durationSec);
+        cache[targetMode] = decoded;
+        loadingMode = null;
+        return decoded;
+      }
+
+      function getCurrentOffset() {
+        if (!playing || !ctx) return pausedOffset;
+        const elapsed = Math.max(0, ctx.currentTime - startCtxTime);
+        return durationSec > 0 ? (elapsed % durationSec) : 0;
+      }
+
+      function stopSources(saveOffset) {
+        if (saveOffset && playing) pausedOffset = getCurrentOffset();
+        activeSources.forEach((src) => {
+          try { src.stop(); } catch (_) {}
+          try { src.disconnect(); } catch (_) {}
+        });
+        Object.values(activeGains).forEach((gn) => {
+          try { gn.disconnect(); } catch (_) {}
+        });
+        activeSources = [];
+        activeGains = {};
+        playing = false;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        meterFill.style.width = "0%";
+      }
+
+      function computeTargetGains() {
+        if (mode === "2stem") {
+          const gv = mixVal <= 50 ? 1.0 : (100 - mixVal) / 50.0;
+          const ga = mixVal <= 50 ? mixVal / 50.0 : 1.0;
+          return { vocals: gv, inst: ga };
+        }
+        const anySolo = stems.some(st => st.s);
+        const out = {};
+        stems.forEach((st) => {
+          const eff = (st.m || (anySolo && !st.s)) ? 0.0 : (st.val / 100.0);
+          out[st.key] = eff;
+        });
+        return out;
+      }
+
+      function applyGains(immediate) {
+        if (!ctx || !playing) return;
+        const targets = computeTargetGains();
+        const now = ctx.currentTime;
+        Object.keys(activeGains).forEach((k) => {
+          const g = activeGains[k].gain;
+          const v = targets[k] !== undefined ? targets[k] : 0.0;
+          if (immediate) {
+            g.cancelScheduledValues(now);
+            g.setValueAtTime(v, now);
+          } else {
+            g.setTargetAtTime(v, now, 0.015);
+          }
+        });
+      }
+
+      function startSourcesAt(offsetSec) {
+        const bufs = cache[mode];
+        if (!bufs || !ctx) return;
+        stopSources(false);
+
+        const safeOff = durationSec > 0 ? ((offsetSec % durationSec) + durationSec) % durationSec : 0;
+        const when = ctx.currentTime + 0.04;
+        const targets = computeTargetGains();
+
+        TRACK_URLS[mode].forEach((d) => {
+          const src = ctx.createBufferSource();
+          src.buffer = bufs[d.key];
+          src.loop = true;
+          const gn = ctx.createGain();
+          gn.gain.setValueAtTime(targets[d.key] !== undefined ? targets[d.key] : 1.0, when);
+          src.connect(gn);
+          gn.connect(masterComp);
+          src.start(when, safeOff);
+          activeSources.push(src);
+          activeGains[d.key] = gn;
+        });
+
+        startCtxTime = when - safeOff;
+        pausedOffset = safeOff;
+        playing = true;
+        updateUiMeta();
+        tickVisuals();
+      }
+
+      function tickVisuals() {
+        if (!playing) return;
+        const cur = getCurrentOffset();
+        const pct = durationSec > 0 ? (cur / durationSec) * 100 : 0;
+        seekFill.style.width = `${pct.toFixed(1)}%`;
+        timeCur.textContent = fmtTime(cur);
+
+        if (analyser && analyserBuf) {
+          analyser.getByteTimeDomainData(analyserBuf);
+          let sumSq = 0;
+          for (let i = 0; i < analyserBuf.length; i++) {
+            const d = (analyserBuf[i] - 128) / 128;
+            sumSq += d * d;
+          }
+          const rms = Math.sqrt(sumSq / analyserBuf.length);
+          const meterPct = Math.min(100, Math.max(0, rms * 280));
+          meterFill.style.width = `${meterPct.toFixed(0)}%`;
+        }
+        rafId = requestAnimationFrame(tickVisuals);
+      }
+
+      function updateMixLabel() {
+        if (mixVal === 0) mixLabel.textContent = "纯人声（100% / 0%）";
+        else if (mixVal === 100) mixLabel.textContent = "纯伴奏（0% / 100%）";
+        else if (mixVal >= 47 && mixVal <= 53) mixLabel.textContent = "原唱（100% / 100%）";
+        else if (mixVal < 50) mixLabel.textContent = `人声增强（伴奏 ${mixVal * 2}%）`;
+        else mixLabel.textContent = `伴奏增强（人声 ${(100 - mixVal) * 2}%）`;
+
+        quickBtns.forEach((b) => {
+          const mv = Number(b.dataset.mix);
+          const isAct = (mv === 0 && mixVal <= 5) ||
+                        (mv === 50 && mixVal >= 45 && mixVal <= 55) ||
+                        (mv === 100 && mixVal >= 95);
+          b.classList.toggle("active", isAct);
+        });
+      }
+
+      function setMixValue(val) {
+        mixVal = Math.max(0, Math.min(100, val));
+        mixRange.value = String(mixVal);
+        updateMixLabel();
+        if (mode === "6stem") {
+          const gv = mixVal <= 50 ? 100 : Math.round((100 - mixVal) * 2);
+          const ga = mixVal <= 50 ? Math.round(mixVal * 2) : 100;
+          stems.forEach((st) => {
+            st.m = false;
+            st.s = false;
+            st.val = (st.key === "vocals") ? gv : ga;
+          });
+          renderDrawer();
+        }
+        applyGains(false);
+      }
+
+      function updateUiMeta() {
+        const is6 = mode === "6stem";
+        tab2.className = `sim-seg-btn ${!is6 ? "active-hq" : ""}`;
+        tab6.className = `sim-seg-btn ${is6 ? "active-6s" : ""}`;
+        faderBtn.disabled = !is6;
+        if (!is6) drawerOpen = false;
         drawer.classList.toggle("open", drawerOpen);
         faderBtn.textContent = drawerOpen ? "推子 ▴" : "推子 ▾";
-        statusText.textContent = running ? `分离运行中 · ${m.desc}` : `就绪 · ${m.desc}`;
+
+        if (loadingMode) {
+          runBtn.textContent = loadingMode === "6stem" ? "加载 6 轨音频中…" : "加载 2 轨音频中…";
+          runBtn.classList.remove("running");
+          statusText.textContent = "正在解码多轨同步音频…";
+        } else if (playing) {
+          runBtn.textContent = "■ 暂停试听";
+          runBtn.classList.add("running");
+          statusText.textContent = is6 ? "正在播 · HTDemucs-6s 6 轨独立混音" : "正在播 · MelBand Roformer 顶级 2 轨";
+        } else {
+          runBtn.textContent = "▶ 试听分轨效果";
+          runBtn.classList.remove("running");
+          statusText.textContent = is6 ? "就绪 · 6 轨乐器可独立静音 / 独奏" : "就绪 · MelBand Roformer 真实精分试听";
+        }
+        latText.textContent = is6 ? (cache["6stem"] ? "6轨已就绪" : "按需加载 ~1.3MB")
+                                  : (cache["2stem"] ? "2轨已就绪" : "按需加载 ~0.5MB");
       }
 
       function renderDrawer() {
         const anySolo = stems.some(st => st.s);
-        drawer.innerHTML = stems.map((st, idx) => {
+        const preHtml = `<div class="sim-preset-row">${presets6.map((p, idx) =>
+          `<button type="button" class="sim-pre-btn" data-pre="${idx}">${p.name}</button>`
+        ).join("")}</div>`;
+        const rowsHtml = stems.map((st, idx) => {
           const eff = (st.m || (anySolo && !st.s)) ? 0 : st.val;
           return `
             <div class="stem-row">
@@ -1115,34 +1475,74 @@
             </div>
           `;
         }).join("");
+        drawer.innerHTML = preHtml + rowsHtml;
       }
 
-      modeBtn.addEventListener("click", () => {
-        modeIdx = (modeIdx + 1) % modes.length;
-        if (modes[modeIdx].hasFader) drawerOpen = true;
-        updateStatus();
+      async function switchMode(newMode) {
+        if (mode === newMode) return;
+        const wasPlaying = playing;
+        const curOff = getCurrentOffset();
+        mode = newMode;
+        if (mode === "6stem") drawerOpen = true;
+        updateUiMeta();
+        if (wasPlaying) {
+          try {
+            await ensureAudioCtx();
+            await loadTrackSet(mode);
+            if (mode === newMode) startSourcesAt(curOff);
+          } catch (err) {
+            loadingMode = null;
+            stopSources(true);
+            statusText.textContent = location.protocol === "file:"
+              ? "本地双击需走在线网址或本地服务器试听"
+              : "音频加载失败，请稍后重试";
+            updateUiMeta();
+          }
+        }
+      }
+
+      tab2.addEventListener("click", () => switchMode("2stem"));
+      tab6.addEventListener("click", () => switchMode("6stem"));
+
+      mixRange.addEventListener("input", () => setMixValue(Number(mixRange.value)));
+      quickBtns.forEach((btn) => {
+        btn.addEventListener("click", () => setMixValue(Number(btn.dataset.mix)));
       });
 
-      mixRange.addEventListener("input", () => {
-        const v = Number(mixRange.value);
-        if (v === 0) mixLabel.textContent = "纯人声 (100% / 0%)";
-        else if (v === 100) mixLabel.textContent = "纯伴奏 (0% / 100%)";
-        else if (v >= 47 && v <= 53) mixLabel.textContent = "原唱（无损直通）";
-        else if (v < 50) mixLabel.textContent = `人声增强 (伴奏 ${v * 2}%)`;
-        else mixLabel.textContent = `人声减弱 (人声 ${(100 - v) * 2}%)`;
+      runBtn.addEventListener("click", async () => {
+        if (loadingMode) return;
+        if (playing) {
+          stopSources(true);
+          updateUiMeta();
+          return;
+        }
+        try {
+          await ensureAudioCtx();
+          await loadTrackSet(mode);
+          startSourcesAt(pausedOffset);
+        } catch (err) {
+          loadingMode = null;
+          statusText.textContent = location.protocol === "file:"
+            ? "请打开在线官网试听（本地 file:// 限制音频读取）"
+            : "音频加载失败，请检查网络后重试";
+          updateUiMeta();
+        }
       });
 
-      runBtn.addEventListener("click", () => {
-        running = !running;
-        runBtn.classList.toggle("running", running);
-        runBtn.textContent = running ? "■ 停止分离" : "▶ 启动分离";
-        updateStatus();
+      seekBar.addEventListener("click", (e) => {
+        const rect = seekBar.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const targetOff = frac * durationSec;
+        pausedOffset = targetOff;
+        seekFill.style.width = `${(frac * 100).toFixed(1)}%`;
+        timeCur.textContent = fmtTime(targetOff);
+        if (playing) startSourcesAt(targetOff);
       });
 
       faderBtn.addEventListener("click", () => {
-        if (!modes[modeIdx].hasFader) return;
+        if (mode !== "6stem") return;
         drawerOpen = !drawerOpen;
-        updateStatus();
+        updateUiMeta();
       });
 
       drawer.addEventListener("input", (e) => {
@@ -1153,9 +1553,21 @@
         const anySolo = stems.some(st => st.s);
         const eff = (stems[i].m || (anySolo && !stems[i].s)) ? 0 : stems[i].val;
         inp.parentElement.querySelector(".stem-pct").textContent = `${eff}%`;
+        applyGains(false);
       });
 
       drawer.addEventListener("click", (e) => {
+        const preBtn = e.target.closest(".sim-pre-btn");
+        if (preBtn) {
+          const p = presets6[Number(preBtn.dataset.pre)];
+          stems.forEach((st, idx) => { st.val = p.vals[idx]; st.m = false; st.s = false; });
+          mixVal = p.mix;
+          mixRange.value = String(mixVal);
+          updateMixLabel();
+          renderDrawer();
+          applyGains(false);
+          return;
+        }
         const btn = e.target.closest(".ms-btn");
         if (!btn) return;
         const i = Number(btn.dataset.idx);
@@ -1163,10 +1575,12 @@
         if (act === "m") { stems[i].m = !stems[i].m; if (stems[i].m) stems[i].s = false; }
         if (act === "s") { stems[i].s = !stems[i].s; if (stems[i].s) stems[i].m = false; }
         renderDrawer();
+        applyGains(false);
       });
 
+      updateMixLabel();
       renderDrawer();
-      updateStatus();
+      updateUiMeta();
     })();
   </script>
 </body>
